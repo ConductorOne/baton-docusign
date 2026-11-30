@@ -1,0 +1,3573 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "baton-docusign API surface",
+    "version": "1.0.0",
+    "summary": "DocuSign eSignature, OAuth and CLM endpoints called by the baton-docusign connector.",
+    "description": "Covers only the requests issued by pkg/client: eSignature REST v2.1, the OAuth user info and token endpoints, CLM account discovery and the CLM Object API. Schemas contain only the fields the client types declare. Nothing is marked required unless the vendor documentation states it: the published eSignature and CLM definitions carry no required lists. Four hosts are used (see servers): the eSignature base_uri, the OAuth host, the CLM discovery host and the discovered CLM Object API host.",
+    "license": {
+      "name": "Apache-2.0",
+      "identifier": "Apache-2.0"
+    }
+  },
+  "servers": [
+    {
+      "url": "{baseUri}",
+      "description": "eSignature REST host: the base_uri of the account selected from GET /oauth/userinfo (config account id, else the default account, else the first). Paths below already include /restapi/v2.1.",
+      "variables": {
+        "baseUri": {
+          "default": "https://demo.docusign.net",
+          "description": "accounts[].base_uri from /oauth/userinfo, for example https://demo.docusign.net (developer environment)."
+        }
+      }
+    }
+  ],
+  "tags": [
+    {
+      "name": "Users",
+      "description": "eSignature users."
+    },
+    {
+      "name": "Groups",
+      "description": "eSignature user groups and their membership."
+    },
+    {
+      "name": "SigningGroups",
+      "description": "eSignature signing groups and their membership."
+    },
+    {
+      "name": "PermissionProfiles",
+      "description": "eSignature account permission profiles."
+    },
+    {
+      "name": "OAuth",
+      "description": "DocuSign authentication service calls made by the client."
+    },
+    {
+      "name": "CLM Discovery",
+      "description": "CLM account discovery used to resolve the CLM Object API base URL."
+    },
+    {
+      "name": "CLM Folders",
+      "description": "CLM folders and their explicit security."
+    },
+    {
+      "name": "CLM Change Security Tasks",
+      "description": "Asynchronous task that sets folder security."
+    },
+    {
+      "name": "CLM Groups",
+      "description": "CLM groups and their members."
+    },
+    {
+      "name": "CLM Members",
+      "description": "CLM members (principals), group membership and workflow queues."
+    },
+    {
+      "name": "CLM Permission Sets",
+      "description": "CLM permission sets (read-only)."
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "paths": {
+    "/restapi/v2.1/accounts/{accountId}/users": {
+      "get": {
+        "operationId": "getUsers",
+        "tags": [
+          "Users"
+        ],
+        "summary": "List account users",
+        "description": "Two client call sites share this operation. Client.GetUsers pages through users with start_position and count only. Client.GetUserByEmail sends status and email (and no paging params) and requires exactly one user in the response.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/EsignAccountId"
+          },
+          {
+            "$ref": "#/components/parameters/EsignStartPosition"
+          },
+          {
+            "$ref": "#/components/parameters/EsignCount"
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "Comma-separated user statuses to include. Sent only by the lookup by email, always with the value Active,ActivationSent.",
+            "schema": {
+              "type": "string",
+              "default": "Active,ActivationSent"
+            }
+          },
+          {
+            "name": "email",
+            "in": "query",
+            "required": false,
+            "description": "Exact email filter. Sent only by the lookup by email.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of users.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsersResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error response (docs: errorDetails; the client decodes ErrorResponse).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-pagination": {
+          "style": "offset",
+          "requestParams": {
+            "offset": "start_position",
+            "limit": "count"
+          },
+          "nextOffsetFrom": "response endPosition + 1",
+          "terminatesWhen": "endPosition + 1 >= totalSetSize (an empty next token is returned)"
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://raw.githubusercontent.com/docusign/OpenAPI-Specifications/master/esignature.rest.swagger-v2.1.json",
+              "operationId": "Users_GetUsers"
+            },
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/docusign-esignature-rest-api.json",
+              "operationId": "users_getusers"
+            }
+          ]
+        }
+      },
+      "post": {
+        "operationId": "createUsers",
+        "tags": [
+          "Users"
+        ],
+        "summary": "Create users",
+        "description": "Client.CreateUsers. The client refuses an empty newUsers list. The connector sends userName and email only; userSettings is declared by the client type but not populated by the connector.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/EsignAccountId"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateUsersRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Per-user creation results.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserCreationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error response (docs: errorDetails; the client decodes ErrorResponse).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://raw.githubusercontent.com/docusign/OpenAPI-Specifications/master/esignature.rest.swagger-v2.1.json",
+              "operationId": "Users_PostUsers"
+            },
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/docusign-esignature-rest-api.json",
+              "operationId": "users_postusers"
+            }
+          ]
+        }
+      },
+      "delete": {
+        "operationId": "deleteUsers",
+        "tags": [
+          "Users"
+        ],
+        "summary": "Delete users",
+        "description": "Client.DeleteUsers sends a JSON body on DELETE. The client refuses an empty users list.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/EsignAccountId"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteUsersRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Per-user deletion results.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteUsersResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error response (docs: errorDetails; the client decodes ErrorResponse).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://raw.githubusercontent.com/docusign/OpenAPI-Specifications/master/esignature.rest.swagger-v2.1.json",
+              "operationId": "Users_DeleteUsers"
+            },
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/docusign-esignature-rest-api.json",
+              "operationId": "users_deleteusers"
+            }
+          ]
+        }
+      }
+    },
+    "/restapi/v2.1/accounts/{accountId}/users/{userId}": {
+      "get": {
+        "operationId": "getUserDetails",
+        "tags": [
+          "Users"
+        ],
+        "summary": "Get a user",
+        "description": "Client.GetUserDetails. No query parameters are sent. permissionProfileId is empty for users that are not active.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/EsignAccountId"
+          },
+          {
+            "name": "userId",
+            "in": "path",
+            "required": true,
+            "description": "DocuSign user id (Go argument: userID).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "User detail including settings and group list.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error response (docs: errorDetails; the client decodes ErrorResponse).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://raw.githubusercontent.com/docusign/OpenAPI-Specifications/master/esignature.rest.swagger-v2.1.json",
+              "operationId": "User_GetUser"
+            },
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/docusign-esignature-rest-api.json",
+              "operationId": "users_User_GetUser"
+            }
+          ]
+        }
+      }
+    },
+    "/restapi/v2.1/accounts/{accountId}/users/{userId}/profile": {
+      "put": {
+        "operationId": "updateUserProfile",
+        "tags": [
+          "Users"
+        ],
+        "summary": "Update a user's permission profile",
+        "description": "Client.UpdateUserProfile sets userDetails.permissionProfileId. The response body is not read by the client.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/EsignAccountId"
+          },
+          {
+            "name": "userId",
+            "in": "path",
+            "required": true,
+            "description": "DocuSign user id (Go argument: userID).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateUserProfileRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Profile updated (no body is read)."
+          },
+          "400": {
+            "description": "Error response (docs: errorDetails; the client decodes ErrorResponse).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://raw.githubusercontent.com/docusign/OpenAPI-Specifications/master/esignature.rest.swagger-v2.1.json",
+              "operationId": "UserProfile_PutProfile"
+            },
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/docusign-esignature-rest-api.json",
+              "operationId": "users_UserProfile_PutProfile"
+            }
+          ]
+        }
+      }
+    },
+    "/restapi/v2.1/accounts/{accountId}/groups": {
+      "get": {
+        "operationId": "getGroups",
+        "tags": [
+          "Groups"
+        ],
+        "summary": "List account groups",
+        "description": "Client.GetGroups.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/EsignAccountId"
+          },
+          {
+            "$ref": "#/components/parameters/EsignStartPosition"
+          },
+          {
+            "$ref": "#/components/parameters/EsignCount"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of groups.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error response (docs: errorDetails; the client decodes ErrorResponse).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-pagination": {
+          "style": "offset",
+          "requestParams": {
+            "offset": "start_position",
+            "limit": "count"
+          },
+          "nextOffsetFrom": "response endPosition + 1",
+          "terminatesWhen": "endPosition + 1 >= totalSetSize (an empty next token is returned)"
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://raw.githubusercontent.com/docusign/OpenAPI-Specifications/master/esignature.rest.swagger-v2.1.json",
+              "operationId": "Groups_GetGroups"
+            },
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/docusign-esignature-rest-api.json",
+              "operationId": "groups_getgroups"
+            }
+          ]
+        }
+      }
+    },
+    "/restapi/v2.1/accounts/{accountId}/groups/{groupId}/users": {
+      "get": {
+        "operationId": "getGroupUsers",
+        "tags": [
+          "Groups"
+        ],
+        "summary": "List the users of a group",
+        "description": "Client.GetGroupUsers.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/EsignAccountId"
+          },
+          {
+            "name": "groupId",
+            "in": "path",
+            "required": true,
+            "description": "DocuSign group id (Go argument: groupId).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/EsignStartPosition"
+          },
+          {
+            "$ref": "#/components/parameters/EsignCount"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of group members.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsersResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error response (docs: errorDetails; the client decodes ErrorResponse).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-pagination": {
+          "style": "offset",
+          "requestParams": {
+            "offset": "start_position",
+            "limit": "count"
+          },
+          "nextOffsetFrom": "response endPosition + 1",
+          "terminatesWhen": "endPosition + 1 >= totalSetSize (an empty next token is returned)"
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://raw.githubusercontent.com/docusign/OpenAPI-Specifications/master/esignature.rest.swagger-v2.1.json",
+              "operationId": "Groups_GetGroupUsers"
+            },
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/docusign-esignature-rest-api.json",
+              "operationId": "groups_getgroupusers"
+            }
+          ]
+        }
+      },
+      "put": {
+        "operationId": "updateGroupUsers",
+        "tags": [
+          "Groups"
+        ],
+        "summary": "Add users to a group",
+        "description": "Client.UpdateGroupUsers. The client refuses an empty users list.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/EsignAccountId"
+          },
+          {
+            "name": "groupId",
+            "in": "path",
+            "required": true,
+            "description": "DocuSign group id (Go argument: groupID).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GroupUsersRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Per-user results.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupUsersResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error response (docs: errorDetails; the client decodes ErrorResponse).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://raw.githubusercontent.com/docusign/OpenAPI-Specifications/master/esignature.rest.swagger-v2.1.json",
+              "operationId": "Groups_PutGroupUsers"
+            },
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/docusign-esignature-rest-api.json",
+              "operationId": "groups_putgroupusers"
+            }
+          ]
+        }
+      },
+      "delete": {
+        "operationId": "deleteGroupUsers",
+        "tags": [
+          "Groups"
+        ],
+        "summary": "Remove users from a group",
+        "description": "Client.DeleteGroupUsers sends a JSON body on DELETE. The client refuses an empty users list.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/EsignAccountId"
+          },
+          {
+            "name": "groupId",
+            "in": "path",
+            "required": true,
+            "description": "DocuSign group id (Go argument: groupID).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GroupUsersRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Per-user results.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupUsersResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error response (docs: errorDetails; the client decodes ErrorResponse).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://raw.githubusercontent.com/docusign/OpenAPI-Specifications/master/esignature.rest.swagger-v2.1.json",
+              "operationId": "Groups_DeleteGroupUsers"
+            },
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/docusign-esignature-rest-api.json",
+              "operationId": "groups_deletegroupusers"
+            }
+          ]
+        }
+      }
+    },
+    "/restapi/v2.1/accounts/{accountId}/signing_groups": {
+      "get": {
+        "operationId": "getSigningGroups",
+        "tags": [
+          "SigningGroups"
+        ],
+        "summary": "List signing groups",
+        "description": "Client.GetSigningGroups sends start_position and count, which the published definition does not list for this operation. The response envelope declares the Page fields because the client type embeds them.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/EsignAccountId"
+          },
+          {
+            "$ref": "#/components/parameters/EsignStartPosition"
+          },
+          {
+            "$ref": "#/components/parameters/EsignCount"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Signing groups.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SigningGroupsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error response (docs: errorDetails; the client decodes ErrorResponse).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-pagination": {
+          "style": "offset",
+          "requestParams": {
+            "offset": "start_position",
+            "limit": "count"
+          },
+          "nextOffsetFrom": "response endPosition + 1",
+          "terminatesWhen": "endPosition + 1 >= totalSetSize (an empty next token is returned)"
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://raw.githubusercontent.com/docusign/OpenAPI-Specifications/master/esignature.rest.swagger-v2.1.json",
+              "operationId": "SigningGroups_GetSigningGroups"
+            },
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/docusign-esignature-rest-api.json",
+              "operationId": "signingGroups_getsigninggroups"
+            }
+          ]
+        }
+      }
+    },
+    "/restapi/v2.1/accounts/{accountId}/signing_groups/{signingGroupId}": {
+      "get": {
+        "operationId": "getSigningGroupUsers",
+        "tags": [
+          "SigningGroups"
+        ],
+        "summary": "Get a signing group (used to list its users)",
+        "description": "Client.GetSigningGroupUsers reads the users array of this single-signing-group response into the shared UsersResponse type and sends start_position and count, which the published definition does not list for this operation. The published definition returns a signingGroup object whose users carry userName and email; userId, userStatus, isAdmin and permissionProfileName are declared by the client type only.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/EsignAccountId"
+          },
+          {
+            "name": "signingGroupId",
+            "in": "path",
+            "required": true,
+            "description": "Signing group id (Go argument: groupId).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/EsignStartPosition"
+          },
+          {
+            "$ref": "#/components/parameters/EsignCount"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The signing group, decoded as UsersResponse.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsersResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error response (docs: errorDetails; the client decodes ErrorResponse).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-pagination": {
+          "style": "offset",
+          "requestParams": {
+            "offset": "start_position",
+            "limit": "count"
+          },
+          "nextOffsetFrom": "response endPosition + 1",
+          "terminatesWhen": "endPosition + 1 >= totalSetSize (an empty next token is returned)"
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://raw.githubusercontent.com/docusign/OpenAPI-Specifications/master/esignature.rest.swagger-v2.1.json",
+              "operationId": "SigningGroups_GetSigningGroup"
+            },
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/docusign-esignature-rest-api.json",
+              "operationId": "signingGroups_getsigninggroup"
+            }
+          ]
+        }
+      },
+      "put": {
+        "operationId": "updateSigningGroup",
+        "tags": [
+          "SigningGroups"
+        ],
+        "summary": "Add users to a signing group",
+        "description": "Client.UpdateSigningGroup sends only the users array. The client refuses an empty users list.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/EsignAccountId"
+          },
+          {
+            "name": "signingGroupId",
+            "in": "path",
+            "required": true,
+            "description": "Signing group id (Go argument: signingGroupID).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SigningGroupUsersRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The updated signing group.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SigningGroupUsersResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error response (docs: errorDetails; the client decodes ErrorResponse).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://raw.githubusercontent.com/docusign/OpenAPI-Specifications/master/esignature.rest.swagger-v2.1.json",
+              "operationId": "SigningGroups_PutSigningGroup"
+            },
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/docusign-esignature-rest-api.json",
+              "operationId": "signingGroups_putsigninggroup"
+            }
+          ]
+        }
+      }
+    },
+    "/restapi/v2.1/accounts/{accountId}/signing_groups/{signingGroupId}/users": {
+      "delete": {
+        "operationId": "deleteSigningGroupUsers",
+        "tags": [
+          "SigningGroups"
+        ],
+        "summary": "Remove users from a signing group",
+        "description": "Client.DeleteSigningGroupUsers sends a JSON body on DELETE. The client refuses an empty users list. The published definition returns only the users array; the other response fields are declared by the client type.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/EsignAccountId"
+          },
+          {
+            "name": "signingGroupId",
+            "in": "path",
+            "required": true,
+            "description": "Signing group id (Go argument: signingGroupID).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SigningGroupUsersRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The remaining signing group users.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SigningGroupUsersResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error response (docs: errorDetails; the client decodes ErrorResponse).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://raw.githubusercontent.com/docusign/OpenAPI-Specifications/master/esignature.rest.swagger-v2.1.json",
+              "operationId": "SigningGroups_DeleteSigningGroupUsers"
+            },
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/docusign-esignature-rest-api.json",
+              "operationId": "signingGroups_deletesigninggroupusers"
+            }
+          ]
+        }
+      }
+    },
+    "/restapi/v2.1/accounts/{accountId}/permission_profiles": {
+      "get": {
+        "operationId": "getPermissionProfiles",
+        "tags": [
+          "PermissionProfiles"
+        ],
+        "summary": "List permission profiles",
+        "description": "Client.GetPermissionProfiles and Client.GetPermissionProfilesFresh issue this same request; the Fresh variant bypasses the HTTP GET cache. No query parameters are sent and the client does not paginate. The response envelope declares the Page fields because the client type embeds them.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/EsignAccountId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "All permission profiles of the account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PermissionProfilesResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error response (docs: errorDetails; the client decodes ErrorResponse).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://raw.githubusercontent.com/docusign/OpenAPI-Specifications/master/esignature.rest.swagger-v2.1.json",
+              "operationId": "PermissionProfiles_GetPermissionProfiles"
+            },
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/docusign-esignature-rest-api.json",
+              "operationId": "accounts_PermissionProfiles_GetPermissionProfiles"
+            }
+          ]
+        }
+      }
+    },
+    "/oauth/userinfo": {
+      "get": {
+        "operationId": "getOAuthUserInfo",
+        "tags": [
+          "OAuth"
+        ],
+        "summary": "Get OAuth user info",
+        "description": "Client.fetchUserInfo. Resolves the eSignature base_uri and account_id (also the validation probe for the base credentials). The host is account-d.docusign.com in demo mode and account.docusign.com otherwise. The client caches the result for one hour.",
+        "servers": [
+          {
+            "url": "{oauthHost}",
+            "description": "DocuSign authentication service: developer environment when the connector runs in demo mode, production otherwise.",
+            "variables": {
+              "oauthHost": {
+                "default": "https://account.docusign.com",
+                "enum": [
+                  "https://account.docusign.com",
+                  "https://account-d.docusign.com"
+                ]
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "User and accounts; at least one account is required by the client.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserInfoResponse"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Error response; the client attempts to decode ErrorResponse.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://developers.docusign.com/platform/auth/reference/user-info.md"
+            }
+          ],
+          "note": "The docs nest organization_id under accounts[].organization; the client type reads it directly on the account."
+        }
+      }
+    },
+    "/oauth/token": {
+      "post": {
+        "operationId": "exchangeAuthorizationCode",
+        "tags": [
+          "OAuth"
+        ],
+        "summary": "Exchange an authorization code for tokens",
+        "description": "Client.RequestRefreshToken (setup flow only). Authenticated with HTTP Basic client_id:client_secret. Refresh-token grants against this same endpoint are issued by golang.org/x/oauth2 (token source) and are not built by the connector.",
+        "servers": [
+          {
+            "url": "{oauthHost}",
+            "description": "DocuSign authentication service: developer environment when the connector runs in demo mode, production otherwise.",
+            "variables": {
+              "oauthHost": {
+                "default": "https://account.docusign.com",
+                "enum": [
+                  "https://account.docusign.com",
+                  "https://account-d.docusign.com"
+                ]
+              }
+            }
+          }
+        ],
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "grant_type"
+                ],
+                "properties": {
+                  "grant_type": {
+                    "type": "string",
+                    "description": "Always authorization_code in this client call.",
+                    "enum": [
+                      "authorization_code"
+                    ]
+                  },
+                  "code": {
+                    "type": "string",
+                    "description": "The authorization code from the callback."
+                  },
+                  "redirect_uri": {
+                    "type": "string",
+                    "description": "Sent by the client; not listed in the published parameter table."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Token response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenResponse"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Rejected request; the client does not decode the error body."
+          }
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://developers.docusign.com/platform/auth/reference/obtain-access-token.md"
+            }
+          ]
+        }
+      }
+    },
+    "/api/v2/{accountId}/account": {
+      "get": {
+        "operationId": "getClmAccountDiscovery",
+        "tags": [
+          "CLM Discovery"
+        ],
+        "summary": "Discover the CLM API base URL",
+        "description": "Client.ensureClmInitialized (also the CLM readiness probe used by validation). Authenticated with the same bearer token as eSignature. The response schema is not documented; the client reads only the first non-empty string among the four candidate fields below and fails if none is present.",
+        "servers": [
+          {
+            "url": "{discoveryHost}",
+            "description": "CLM account discovery host (legacy SpringCM-hosted): the UAT host in demo mode, production otherwise.",
+            "variables": {
+              "discoveryHost": {
+                "default": "https://auth.springcm.com",
+                "enum": [
+                  "https://auth.springcm.com",
+                  "https://authuat.springcm.com"
+                ]
+              }
+            }
+          }
+        ],
+        "parameters": [
+          {
+            "name": "accountId",
+            "in": "path",
+            "required": true,
+            "description": "The selected eSignature account_id (Go: Client.accountId, not path-escaped here).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Account-related URLs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmDiscoveryResponse"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Error response; the client decodes ClmErrorResponse.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs for the endpoint and auth only; response shape client code only",
+          "references": [
+            {
+              "url": "https://developers.docusign.com/docs/clm-api/clm101.md"
+            }
+          ]
+        }
+      }
+    },
+    "/v2/{accountId}/folders/type": {
+      "get": {
+        "operationId": "getClmRootFolder",
+        "tags": [
+          "CLM Folders"
+        ],
+        "summary": "Get the root folder",
+        "description": "Client.GetRootFolder. The entry point for walking the folder tree; the client always sends systemFolder=root and fails the sync on a 404.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClmAccountId"
+          },
+          {
+            "name": "systemFolder",
+            "in": "query",
+            "required": true,
+            "description": "System folder type. The client always sends root.",
+            "schema": {
+              "type": "string",
+              "default": "root"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The root folder.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmFolder"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Error response; the client decodes ClmErrorResponse.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/api-reference-3.json",
+              "operationId": "folders_getbysystemtype"
+            },
+            {
+              "url": "https://developers.docusign.com/docs/clm-api/reference/objects/folders/getbysystemtype.md"
+            }
+          ]
+        },
+        "servers": [
+          {
+            "url": "{clmBaseUri}",
+            "description": "CLM Object API host: the base URL resolved at runtime from the CLM account discovery response (first non-empty of ApiBaseUrl, api_base_url, ObjectApiUrl, object_api_url). Paths below already include /v2.",
+            "variables": {
+              "clmBaseUri": {
+                "default": "https://apina11.springcm.com",
+                "description": "Discovered CLM Object API host. The default is the production host listed in the published CLM API reference."
+              }
+            }
+          }
+        ]
+      }
+    },
+    "/v2/{accountId}/folders/{folderId}": {
+      "get": {
+        "operationId": "getClmFolder",
+        "tags": [
+          "CLM Folders"
+        ],
+        "summary": "Get a folder with its explicit security",
+        "description": "Client.GetFolder and Client.GetFolderFresh (the latter bypasses the HTTP GET cache; used before every security write). The client always sends expand=Security, which adds the explicit, non-inherited Security entries to the response.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClmAccountId"
+          },
+          {
+            "name": "folderId",
+            "in": "path",
+            "required": true,
+            "description": "CLM folder id (last segment of the folder Href) (Go argument: folderID).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "expand",
+            "in": "query",
+            "required": false,
+            "description": "Related data to include. Every connector call sends Security.",
+            "style": "form",
+            "explode": true,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": [
+                "Security"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The folder; Security is populated only with expand=Security.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmFolder"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Error response; the client decodes ClmErrorResponse.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/api-reference-3.json",
+              "operationId": "folders_get"
+            },
+            {
+              "url": "https://developers.docusign.com/docs/clm-api/reference/objects/folders/get.md"
+            }
+          ]
+        },
+        "servers": [
+          {
+            "url": "{clmBaseUri}",
+            "description": "CLM Object API host: the base URL resolved at runtime from the CLM account discovery response (first non-empty of ApiBaseUrl, api_base_url, ObjectApiUrl, object_api_url). Paths below already include /v2.",
+            "variables": {
+              "clmBaseUri": {
+                "default": "https://apina11.springcm.com",
+                "description": "Discovered CLM Object API host. The default is the production host listed in the published CLM API reference."
+              }
+            }
+          }
+        ]
+      }
+    },
+    "/v2/{accountId}/folders/{folderId}/folders": {
+      "get": {
+        "operationId": "listClmChildFolders",
+        "tags": [
+          "CLM Folders"
+        ],
+        "summary": "List the child folders of a folder",
+        "description": "Client.ListChildFolders. A 404 fails the sync (it is re-wrapped as PermissionDenied so the SDK does not treat it as a warning).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClmAccountId"
+          },
+          {
+            "name": "folderId",
+            "in": "path",
+            "required": true,
+            "description": "Parent CLM folder id (Go argument: folderID).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ClmPageOffset"
+          },
+          {
+            "$ref": "#/components/parameters/ClmPageLimit"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of child folders.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmFolderPage"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Error response; the client decodes ClmErrorResponse.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-pagination": {
+          "style": "offset",
+          "requestParams": {
+            "offset": "pageSortParams.offset",
+            "limit": "pageSortParams.limit"
+          },
+          "nextOffsetFrom": "requested offset + number of items returned",
+          "terminatesWhen": "no items returned, or offset + items >= Total when Total > 0, or a short page with an empty Next while Total does not indicate more; Next is only tested for non-empty, never followed"
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/api-reference-3.json",
+              "operationId": "folders_getchildfolders"
+            },
+            {
+              "url": "https://developers.docusign.com/docs/clm-api/reference/objects/folders/getchildfolders.md"
+            }
+          ]
+        },
+        "servers": [
+          {
+            "url": "{clmBaseUri}",
+            "description": "CLM Object API host: the base URL resolved at runtime from the CLM account discovery response (first non-empty of ApiBaseUrl, api_base_url, ObjectApiUrl, object_api_url). Paths below already include /v2.",
+            "variables": {
+              "clmBaseUri": {
+                "default": "https://apina11.springcm.com",
+                "description": "Discovered CLM Object API host. The default is the production host listed in the published CLM API reference."
+              }
+            }
+          }
+        ]
+      }
+    },
+    "/v2/{accountId}/changesecuritytasks": {
+      "post": {
+        "operationId": "createClmChangeSecurityTask",
+        "tags": [
+          "CLM Change Security Tasks"
+        ],
+        "summary": "Create a change-security task",
+        "description": "Client.PatchFolderSecurity. Sets the complete security state of a folder (all three of Groups, Roles and Users) asynchronously; the client then polls the task Href until Status leaves waiting/processing, up to 30 polls 2 seconds apart.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClmAccountId"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClmChangeSecurityTaskRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The created task (Href and Status are read).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmChangeSecurityTaskResponse"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Error response; the client decodes ClmErrorResponse.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/api-reference-3.json",
+              "operationId": "changeSecurityTasks_post"
+            },
+            {
+              "url": "https://developers.docusign.com/docs/clm-api/reference/tasks/changesecuritytasks/post.md"
+            }
+          ]
+        },
+        "servers": [
+          {
+            "url": "{clmBaseUri}",
+            "description": "CLM Object API host: the base URL resolved at runtime from the CLM account discovery response (first non-empty of ApiBaseUrl, api_base_url, ObjectApiUrl, object_api_url). Paths below already include /v2.",
+            "variables": {
+              "clmBaseUri": {
+                "default": "https://apina11.springcm.com",
+                "description": "Discovered CLM Object API host. The default is the production host listed in the published CLM API reference."
+              }
+            }
+          }
+        ]
+      }
+    },
+    "/v2/{accountId}/changesecuritytasks/{taskId}": {
+      "get": {
+        "operationId": "getClmChangeSecurityTask",
+        "tags": [
+          "CLM Change Security Tasks"
+        ],
+        "summary": "Poll a change-security task",
+        "description": "Client.awaitClmChangeSecurityTask. The request URL is the Href echoed by the create call, not a path built from an id; the client only follows it when its scheme matches the CLM base URL and its host is the CLM base host or a docusign.net / springcm.com host. It bypasses the HTTP GET cache.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClmAccountId"
+          },
+          {
+            "name": "taskId",
+            "in": "path",
+            "required": true,
+            "description": "Task id (the last segment of the task Href; documented as taskid) (Go argument: task.Href).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The task state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmChangeSecurityTaskResponse"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Error response; the client decodes ClmErrorResponse.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/api-reference-3.json",
+              "operationId": "changeSecurityTasks_get"
+            },
+            {
+              "url": "https://developers.docusign.com/docs/clm-api/reference/tasks/changesecuritytasks/get.md"
+            }
+          ]
+        },
+        "servers": [
+          {
+            "url": "{clmBaseUri}",
+            "description": "CLM Object API host: the base URL resolved at runtime from the CLM account discovery response (first non-empty of ApiBaseUrl, api_base_url, ObjectApiUrl, object_api_url). Paths below already include /v2.",
+            "variables": {
+              "clmBaseUri": {
+                "default": "https://apina11.springcm.com",
+                "description": "Discovered CLM Object API host. The default is the production host listed in the published CLM API reference."
+              }
+            }
+          }
+        ]
+      }
+    },
+    "/v2/{accountId}/groups": {
+      "get": {
+        "operationId": "listClmGroups",
+        "tags": [
+          "CLM Groups"
+        ],
+        "summary": "List groups",
+        "description": "Client.ListGroups.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClmAccountId"
+          },
+          {
+            "$ref": "#/components/parameters/ClmPageOffset"
+          },
+          {
+            "$ref": "#/components/parameters/ClmPageLimit"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of groups.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmGroupPage"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Error response; the client decodes ClmErrorResponse.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-pagination": {
+          "style": "offset",
+          "requestParams": {
+            "offset": "pageSortParams.offset",
+            "limit": "pageSortParams.limit"
+          },
+          "nextOffsetFrom": "requested offset + number of items returned",
+          "terminatesWhen": "no items returned, or offset + items >= Total when Total > 0, or a short page with an empty Next while Total does not indicate more; Next is only tested for non-empty, never followed"
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/api-reference-3.json",
+              "operationId": "groups_getallgroups"
+            },
+            {
+              "url": "https://developers.docusign.com/docs/clm-api/reference/objects/groups/getallgroups.md"
+            }
+          ]
+        },
+        "servers": [
+          {
+            "url": "{clmBaseUri}",
+            "description": "CLM Object API host: the base URL resolved at runtime from the CLM account discovery response (first non-empty of ApiBaseUrl, api_base_url, ObjectApiUrl, object_api_url). Paths below already include /v2.",
+            "variables": {
+              "clmBaseUri": {
+                "default": "https://apina11.springcm.com",
+                "description": "Discovered CLM Object API host. The default is the production host listed in the published CLM API reference."
+              }
+            }
+          }
+        ]
+      }
+    },
+    "/v2/{accountId}/groups/{groupId}/groupmembers": {
+      "get": {
+        "operationId": "listClmGroupMembers",
+        "tags": [
+          "CLM Groups"
+        ],
+        "summary": "List the members of a group",
+        "description": "Client.GetGroupMembers. The published definition returns User objects here; the client decodes them as ClmMember.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClmAccountId"
+          },
+          {
+            "name": "groupId",
+            "in": "path",
+            "required": true,
+            "description": "CLM group id (Go argument: groupID).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ClmPageOffset"
+          },
+          {
+            "$ref": "#/components/parameters/ClmPageLimit"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of group members.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmMemberPage"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Error response; the client decodes ClmErrorResponse.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-pagination": {
+          "style": "offset",
+          "requestParams": {
+            "offset": "pageSortParams.offset",
+            "limit": "pageSortParams.limit"
+          },
+          "nextOffsetFrom": "requested offset + number of items returned",
+          "terminatesWhen": "no items returned, or offset + items >= Total when Total > 0, or a short page with an empty Next while Total does not indicate more; Next is only tested for non-empty, never followed"
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/api-reference-3.json",
+              "operationId": "groups_getusers"
+            },
+            {
+              "url": "https://developers.docusign.com/docs/clm-api/reference/objects/groups/getusers.md"
+            }
+          ]
+        },
+        "servers": [
+          {
+            "url": "{clmBaseUri}",
+            "description": "CLM Object API host: the base URL resolved at runtime from the CLM account discovery response (first non-empty of ApiBaseUrl, api_base_url, ObjectApiUrl, object_api_url). Paths below already include /v2.",
+            "variables": {
+              "clmBaseUri": {
+                "default": "https://apina11.springcm.com",
+                "description": "Discovered CLM Object API host. The default is the production host listed in the published CLM API reference."
+              }
+            }
+          }
+        ]
+      }
+    },
+    "/v2/{accountId}/members": {
+      "get": {
+        "operationId": "listClmMembers",
+        "tags": [
+          "CLM Members"
+        ],
+        "summary": "List members",
+        "description": "Client.ListMembers. A 404 fails the sync (re-wrapped as PermissionDenied).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClmAccountId"
+          },
+          {
+            "$ref": "#/components/parameters/ClmPageOffset"
+          },
+          {
+            "$ref": "#/components/parameters/ClmPageLimit"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of members.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmMemberPage"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Error response; the client decodes ClmErrorResponse.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-pagination": {
+          "style": "offset",
+          "requestParams": {
+            "offset": "pageSortParams.offset",
+            "limit": "pageSortParams.limit"
+          },
+          "nextOffsetFrom": "requested offset + number of items returned",
+          "terminatesWhen": "no items returned, or offset + items >= Total when Total > 0, or a short page with an empty Next while Total does not indicate more; Next is only tested for non-empty, never followed"
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/api-reference-3.json",
+              "operationId": "members_getmembers"
+            },
+            {
+              "url": "https://developers.docusign.com/docs/clm-api/reference/objects/members/getmembers.md"
+            }
+          ]
+        },
+        "servers": [
+          {
+            "url": "{clmBaseUri}",
+            "description": "CLM Object API host: the base URL resolved at runtime from the CLM account discovery response (first non-empty of ApiBaseUrl, api_base_url, ObjectApiUrl, object_api_url). Paths below already include /v2.",
+            "variables": {
+              "clmBaseUri": {
+                "default": "https://apina11.springcm.com",
+                "description": "Discovered CLM Object API host. The default is the production host listed in the published CLM API reference."
+              }
+            }
+          }
+        ]
+      }
+    },
+    "/v2/{accountId}/members/{memberId}/groups": {
+      "get": {
+        "operationId": "listClmMemberGroups",
+        "tags": [
+          "CLM Members"
+        ],
+        "summary": "List the groups of a member",
+        "description": "Client.GetMemberGroups pages this request to completion (at most 1000 pages, failing on a non-advancing token) because Grant and Revoke read-modify-write the full list. It bypasses the HTTP GET cache.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClmAccountId"
+          },
+          {
+            "name": "memberId",
+            "in": "path",
+            "required": true,
+            "description": "CLM member id (Go argument: memberID).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ClmPageOffset"
+          },
+          {
+            "$ref": "#/components/parameters/ClmPageLimit"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of the member's groups.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmGroupPage"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Error response; the client decodes ClmErrorResponse.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-pagination": {
+          "style": "offset",
+          "requestParams": {
+            "offset": "pageSortParams.offset",
+            "limit": "pageSortParams.limit"
+          },
+          "nextOffsetFrom": "requested offset + number of items returned",
+          "terminatesWhen": "no items returned, or offset + items >= Total when Total > 0, or a short page with an empty Next while Total does not indicate more; Next is only tested for non-empty, never followed"
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/api-reference-3.json",
+              "operationId": "members_getgroups"
+            },
+            {
+              "url": "https://developers.docusign.com/docs/clm-api/reference/objects/members/getgroups.md"
+            }
+          ]
+        },
+        "servers": [
+          {
+            "url": "{clmBaseUri}",
+            "description": "CLM Object API host: the base URL resolved at runtime from the CLM account discovery response (first non-empty of ApiBaseUrl, api_base_url, ObjectApiUrl, object_api_url). Paths below already include /v2.",
+            "variables": {
+              "clmBaseUri": {
+                "default": "https://apina11.springcm.com",
+                "description": "Discovered CLM Object API host. The default is the production host listed in the published CLM API reference."
+              }
+            }
+          }
+        ]
+      }
+    },
+    "/v2/{accountId}/members/{memberId}": {
+      "patch": {
+        "operationId": "patchClmMemberGroups",
+        "tags": [
+          "CLM Members"
+        ],
+        "summary": "Add a member to groups",
+        "description": "Client.PatchMemberGroups. Additive: the member is added to any group in Groups.Items they do not already belong to. The connector sends the member's full current group list plus the new group. The response body is not read.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClmAccountId"
+          },
+          {
+            "name": "memberId",
+            "in": "path",
+            "required": true,
+            "description": "CLM member id (Go argument: memberID).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClmMemberGroupsPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The updated member (not decoded by the client).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmMember"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Error response; the client decodes ClmErrorResponse.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/api-reference-3.json",
+              "operationId": "members_patch"
+            },
+            {
+              "url": "https://developers.docusign.com/docs/clm-api/reference/objects/members/patch.md"
+            }
+          ]
+        },
+        "servers": [
+          {
+            "url": "{clmBaseUri}",
+            "description": "CLM Object API host: the base URL resolved at runtime from the CLM account discovery response (first non-empty of ApiBaseUrl, api_base_url, ObjectApiUrl, object_api_url). Paths below already include /v2.",
+            "variables": {
+              "clmBaseUri": {
+                "default": "https://apina11.springcm.com",
+                "description": "Discovered CLM Object API host. The default is the production host listed in the published CLM API reference."
+              }
+            }
+          }
+        ]
+      },
+      "put": {
+        "operationId": "putClmMemberGroups",
+        "tags": [
+          "CLM Members"
+        ],
+        "summary": "Replace a member's groups",
+        "description": "Client.PutMemberGroups. Full replace: the member is added to the listed groups and removed from unspecified ones, so the connector sends the member's current groups minus the revoked one. The response body is not read.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClmAccountId"
+          },
+          {
+            "name": "memberId",
+            "in": "path",
+            "required": true,
+            "description": "CLM member id (Go argument: memberID).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClmMemberGroupsPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The updated member (not decoded by the client).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmMember"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Error response; the client decodes ClmErrorResponse.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/api-reference-3.json",
+              "operationId": "members_put"
+            },
+            {
+              "url": "https://developers.docusign.com/docs/clm-api/reference/objects/members/put.md"
+            }
+          ]
+        },
+        "servers": [
+          {
+            "url": "{clmBaseUri}",
+            "description": "CLM Object API host: the base URL resolved at runtime from the CLM account discovery response (first non-empty of ApiBaseUrl, api_base_url, ObjectApiUrl, object_api_url). Paths below already include /v2.",
+            "variables": {
+              "clmBaseUri": {
+                "default": "https://apina11.springcm.com",
+                "description": "Discovered CLM Object API host. The default is the production host listed in the published CLM API reference."
+              }
+            }
+          }
+        ]
+      }
+    },
+    "/v2/{accountId}/permissionsets": {
+      "get": {
+        "operationId": "listClmPermissionSets",
+        "tags": [
+          "CLM Permission Sets"
+        ],
+        "summary": "List permission sets",
+        "description": "Client.ListPermissionSets. Read-only; no assignment endpoint is called.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClmAccountId"
+          },
+          {
+            "$ref": "#/components/parameters/ClmPageOffset"
+          },
+          {
+            "$ref": "#/components/parameters/ClmPageLimit"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of permission sets.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmPermissionSetPage"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Error response; the client decodes ClmErrorResponse.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-pagination": {
+          "style": "offset",
+          "requestParams": {
+            "offset": "pageSortParams.offset",
+            "limit": "pageSortParams.limit"
+          },
+          "nextOffsetFrom": "requested offset + number of items returned",
+          "terminatesWhen": "no items returned, or offset + items >= Total when Total > 0, or a short page with an empty Next while Total does not indicate more; Next is only tested for non-empty, never followed"
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/api-reference-3.json",
+              "operationId": "permissionSets_getall"
+            },
+            {
+              "url": "https://developers.docusign.com/docs/clm-api/reference/objects/permissionsets/getall.md"
+            }
+          ]
+        },
+        "servers": [
+          {
+            "url": "{clmBaseUri}",
+            "description": "CLM Object API host: the base URL resolved at runtime from the CLM account discovery response (first non-empty of ApiBaseUrl, api_base_url, ObjectApiUrl, object_api_url). Paths below already include /v2.",
+            "variables": {
+              "clmBaseUri": {
+                "default": "https://apina11.springcm.com",
+                "description": "Discovered CLM Object API host. The default is the production host listed in the published CLM API reference."
+              }
+            }
+          }
+        ]
+      }
+    },
+    "/v2/{accountId}/members/{memberId}/workflowqueues": {
+      "get": {
+        "operationId": "listClmMemberWorkflowQueues",
+        "tags": [
+          "CLM Members"
+        ],
+        "summary": "List the workflow queues of a member",
+        "description": "Client.GetMemberWorkflowQueues pages this request to completion (at most 1000 pages, failing on a non-advancing token).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClmAccountId"
+          },
+          {
+            "name": "memberId",
+            "in": "path",
+            "required": true,
+            "description": "CLM member id (Go argument: memberID).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/ClmPageOffset"
+          },
+          {
+            "$ref": "#/components/parameters/ClmPageLimit"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of the member's workflow queues.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmWorkflowQueuePage"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Returned with ClmErrorResponse.Error.ErrorCode 104 for a member in no workflow task group, and also when the caller lacks access; the client treats code 104 as no queues.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmErrorResponse"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Other errors; the client decodes ClmErrorResponse.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-pagination": {
+          "style": "offset",
+          "requestParams": {
+            "offset": "pageSortParams.offset",
+            "limit": "pageSortParams.limit"
+          },
+          "nextOffsetFrom": "requested offset + number of items returned",
+          "terminatesWhen": "no items returned, or offset + items >= Total when Total > 0, or a short page with an empty Next while Total does not indicate more; Next is only tested for non-empty, never followed"
+        },
+        "x-source": {
+          "accessed": "2026-11-30",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/api-reference-3.json",
+              "operationId": "members_getworkflowqueues"
+            },
+            {
+              "url": "https://developers.docusign.com/docs/clm-api/reference/objects/members/getworkflowqueues.md"
+            }
+          ]
+        },
+        "servers": [
+          {
+            "url": "{clmBaseUri}",
+            "description": "CLM Object API host: the base URL resolved at runtime from the CLM account discovery response (first non-empty of ApiBaseUrl, api_base_url, ObjectApiUrl, object_api_url). Paths below already include /v2.",
+            "variables": {
+              "clmBaseUri": {
+                "default": "https://apina11.springcm.com",
+                "description": "Discovered CLM Object API host. The default is the production host listed in the published CLM API reference."
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "DocuSign OAuth 2.0 access token from the refresh-token token source."
+      },
+      "basicAuth": {
+        "type": "http",
+        "scheme": "basic",
+        "description": "Integration key and secret key, used only by the authorization code exchange."
+      }
+    },
+    "parameters": {
+      "EsignAccountId": {
+        "name": "accountId",
+        "in": "path",
+        "required": true,
+        "description": "account_id of the account selected from GET /oauth/userinfo (Go: Client.accountId).",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "EsignStartPosition": {
+        "name": "start_position",
+        "in": "query",
+        "required": false,
+        "description": "Zero-based index of the first result. The client sends 0 for the first page, then the previous page's endPosition + 1.",
+        "schema": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        }
+      },
+      "EsignCount": {
+        "name": "count",
+        "in": "query",
+        "required": false,
+        "description": "Maximum results per page. The client sends the SDK page size, falling back to its default of 100.",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 100
+        }
+      },
+      "ClmAccountId": {
+        "name": "accountId",
+        "in": "path",
+        "required": true,
+        "description": "Same account_id as eSignature (CLM reuses the DocuSign account id).",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "ClmPageOffset": {
+        "name": "pageSortParams.offset",
+        "in": "query",
+        "required": false,
+        "description": "Number of items to skip. The client sends 0 for the first page, then the decoded page token offset.",
+        "schema": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        }
+      },
+      "ClmPageLimit": {
+        "name": "pageSortParams.limit",
+        "in": "query",
+        "required": false,
+        "description": "Items per page. The client sends the SDK page size, falling back to its default of 100. CLM documents a maximum of 100 (https://developers.docusign.com/docs/clm-api/clm101/object-api/).",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 100
+        }
+      }
+    },
+    "schemas": {
+      "ErrorResponse": {
+        "type": "object",
+        "properties": {
+          "errorCode": {
+            "type": "string",
+            "description": "eSignature error code. The client matches HOURLY_APIINVOCATION_LIMIT_EXCEEDED and BURST_APIINVOCATION_LIMIT_EXCEEDED case-insensitively to treat the call as retryable."
+          },
+          "message": {
+            "type": "string",
+            "description": "Human-readable message."
+          }
+        },
+        "description": "eSignature error envelope (Go: ErrorResponse; docs: errorDetails)."
+      },
+      "Page": {
+        "type": "object",
+        "properties": {
+          "resultSetSize": {
+            "type": "string",
+            "description": "Decimal integer encoded as a JSON string."
+          },
+          "totalSetSize": {
+            "type": "string",
+            "description": "Decimal integer encoded as a JSON string."
+          },
+          "startPosition": {
+            "type": "string",
+            "description": "Decimal integer encoded as a JSON string."
+          },
+          "endPosition": {
+            "type": "string",
+            "description": "Decimal integer encoded as a JSON string; the last index of the current page."
+          }
+        },
+        "description": "eSignature paging fields, embedded flat in list responses (Go: Page with json ,string)."
+      },
+      "UserStatus": {
+        "type": "string",
+        "description": "User account status as documented.",
+        "enum": [
+          "ActivationRequired",
+          "ActivationSent",
+          "Active",
+          "Closed",
+          "Disabled"
+        ]
+      },
+      "ErrorDetails": {
+        "type": "object",
+        "properties": {
+          "errorCode": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "description": "Per-item error (docs: errorDetails)."
+      },
+      "User": {
+        "type": "object",
+        "properties": {
+          "userId": {
+            "type": "string"
+          },
+          "userName": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "userStatus": {
+            "$ref": "#/components/schemas/UserStatus"
+          },
+          "isAdmin": {
+            "type": "string",
+            "description": "The string true or false."
+          },
+          "permissionProfileName": {
+            "type": "string"
+          }
+        },
+        "description": "A user as read by the client (Go: User)."
+      },
+      "UsersResponse": {
+        "description": "Page fields plus users (Go: UsersResponse, with Page embedded).",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Page"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "users": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "Group": {
+        "type": "object",
+        "properties": {
+          "groupId": {
+            "type": "string"
+          },
+          "groupName": {
+            "type": "string"
+          },
+          "groupType": {
+            "type": "string"
+          },
+          "usersCount": {
+            "type": "string",
+            "description": "Decimal integer encoded as a string."
+          }
+        }
+      },
+      "GroupsResponse": {
+        "description": "Page fields plus groups (Go: GroupsResponse).",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Page"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "groups": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Group"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "SigningGroupUser": {
+        "type": "object",
+        "properties": {
+          "userId": {
+            "type": "string",
+            "description": "Declared by the client type; not listed in the published definition."
+          },
+          "userName": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          }
+        }
+      },
+      "SigningGroup": {
+        "type": "object",
+        "properties": {
+          "signingGroupId": {
+            "type": "string"
+          },
+          "groupName": {
+            "type": "string"
+          },
+          "groupType": {
+            "type": "string"
+          },
+          "groupEmail": {
+            "type": "string"
+          },
+          "created": {
+            "type": "string",
+            "description": "UTC timestamp as sent by the API (kept as a string by the client)."
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "modified": {
+            "type": "string",
+            "description": "UTC timestamp as sent by the API (kept as a string by the client)."
+          },
+          "modifiedBy": {
+            "type": "string"
+          },
+          "users": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SigningGroupUser"
+            }
+          }
+        }
+      },
+      "SigningGroupsResponse": {
+        "description": "Page fields plus groups (Go: SigningGroupResponse, JSON key groups).",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Page"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "groups": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/SigningGroup"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "AccountManagementGranular": {
+        "type": "object",
+        "properties": {
+          "canManageUsers": {
+            "type": "string"
+          },
+          "canManageAdmins": {
+            "type": "string"
+          },
+          "canManageAccountSettings": {
+            "type": "string"
+          },
+          "canManageReporting": {
+            "type": "string"
+          },
+          "canManageAccountSecuritySettings": {
+            "type": "string"
+          }
+        }
+      },
+      "EmailNotifications": {
+        "type": "object",
+        "properties": {
+          "envelopeActivation": {
+            "type": "string"
+          },
+          "envelopeComplete": {
+            "type": "string"
+          },
+          "envelopeDeclined": {
+            "type": "string"
+          }
+        }
+      },
+      "UserSettings": {
+        "type": "object",
+        "properties": {
+          "canManageAccount": {
+            "type": "string"
+          },
+          "accountManagementGranular": {
+            "$ref": "#/components/schemas/AccountManagementGranular"
+          },
+          "canSendEnvelope": {
+            "type": "string"
+          },
+          "canSignEnvelope": {
+            "type": "string"
+          },
+          "allowSendOnBehalfOf": {
+            "type": "string"
+          },
+          "bulkSend": {
+            "type": "string"
+          },
+          "canSendAPIRequests": {
+            "type": "string"
+          },
+          "enableSequentialSigningUI": {
+            "type": "string"
+          },
+          "enableDSPro": {
+            "type": "string"
+          },
+          "canUseScratchpad": {
+            "type": "string"
+          },
+          "canCreateWorkspaces": {
+            "type": "string",
+            "description": "Declared by the client type; not listed in the published definition."
+          },
+          "enableTransactionPoint": {
+            "type": "string"
+          },
+          "powerFormMode": {
+            "type": "string"
+          },
+          "apiCanExportAC": {
+            "type": "string"
+          },
+          "enableVaulting": {
+            "type": "string"
+          },
+          "canManageTemplates": {
+            "type": "string"
+          },
+          "canEditSharedAddressbook": {
+            "type": "string"
+          },
+          "adminOnly": {
+            "type": "string"
+          },
+          "canManageDistributor": {
+            "type": "string"
+          },
+          "canManageOrganization": {
+            "type": "string",
+            "description": "Declared by the client type; not listed in the published definition."
+          },
+          "canUseSmartContracts": {
+            "type": "string"
+          },
+          "signerEmailNotifications": {
+            "$ref": "#/components/schemas/EmailNotifications"
+          },
+          "senderEmailNotifications": {
+            "$ref": "#/components/schemas/EmailNotifications"
+          }
+        },
+        "description": "User settings; the published definition types every flag as a string. All fields are serialized when the object is sent (Go: no omitempty)."
+      },
+      "UserDetail": {
+        "type": "object",
+        "properties": {
+          "userId": {
+            "type": "string"
+          },
+          "userName": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "isAdmin": {
+            "type": "string",
+            "description": "The string true or false."
+          },
+          "userStatus": {
+            "$ref": "#/components/schemas/UserStatus"
+          },
+          "permissionProfileName": {
+            "type": "string"
+          },
+          "permissionProfileId": {
+            "type": "string",
+            "description": "Empty for users that are not active."
+          },
+          "userSettings": {
+            "$ref": "#/components/schemas/UserSettings"
+          },
+          "groupList": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Group"
+            }
+          }
+        },
+        "description": "Go: UserDetail."
+      },
+      "NewUser": {
+        "type": "object",
+        "properties": {
+          "userName": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "userSettings": {
+            "$ref": "#/components/schemas/UserSettings"
+          }
+        },
+        "description": "A user to create. The docs state userName and email must be provided for each new user.",
+        "required": [
+          "userName",
+          "email"
+        ]
+      },
+      "CreateUsersRequest": {
+        "type": "object",
+        "properties": {
+          "newUsers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NewUser"
+            }
+          }
+        }
+      },
+      "CreatedUser": {
+        "type": "object",
+        "properties": {
+          "userId": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "userName": {
+            "type": "string"
+          },
+          "userStatus": {
+            "$ref": "#/components/schemas/UserStatus"
+          },
+          "createdDateTime": {
+            "type": "string",
+            "description": "UTC timestamp as sent by the API."
+          },
+          "membershipId": {
+            "type": "string"
+          },
+          "errorDetails": {
+            "$ref": "#/components/schemas/ErrorDetails"
+          }
+        }
+      },
+      "UserCreationResponse": {
+        "type": "object",
+        "properties": {
+          "newUsers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CreatedUser"
+            }
+          }
+        }
+      },
+      "UserIdentifier": {
+        "type": "object",
+        "properties": {
+          "userId": {
+            "type": "string"
+          }
+        },
+        "description": "Identifies a user by id (Go: UserIdentifier and GroupUserIdentifier)."
+      },
+      "DeleteUsersRequest": {
+        "type": "object",
+        "properties": {
+          "users": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UserIdentifier"
+            }
+          }
+        }
+      },
+      "DeletedUser": {
+        "type": "object",
+        "properties": {
+          "userId": {
+            "type": "string"
+          },
+          "userName": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "userStatus": {
+            "$ref": "#/components/schemas/UserStatus"
+          },
+          "success": {
+            "type": "string",
+            "description": "Declared by the client type; not listed in the published definition."
+          },
+          "errorDetails": {
+            "$ref": "#/components/schemas/ErrorDetails"
+          }
+        }
+      },
+      "DeleteUsersResponse": {
+        "type": "object",
+        "properties": {
+          "users": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeletedUser"
+            }
+          }
+        }
+      },
+      "GroupUsersRequest": {
+        "type": "object",
+        "properties": {
+          "users": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UserIdentifier"
+            }
+          }
+        }
+      },
+      "GroupUser": {
+        "type": "object",
+        "properties": {
+          "userName": {
+            "type": "string"
+          },
+          "userId": {
+            "type": "string"
+          },
+          "userType": {
+            "type": "string"
+          },
+          "userStatus": {
+            "$ref": "#/components/schemas/UserStatus"
+          },
+          "uri": {
+            "type": "string"
+          }
+        }
+      },
+      "GroupUsersResponse": {
+        "type": "object",
+        "properties": {
+          "users": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GroupUser"
+            }
+          }
+        }
+      },
+      "SigningGroupUserIdentifier": {
+        "type": "object",
+        "properties": {
+          "userName": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          }
+        }
+      },
+      "SigningGroupUsersRequest": {
+        "type": "object",
+        "properties": {
+          "users": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SigningGroupUserIdentifier"
+            }
+          }
+        }
+      },
+      "SigningGroupUsersResponse": {
+        "type": "object",
+        "properties": {
+          "signingGroupId": {
+            "type": "string"
+          },
+          "groupName": {
+            "type": "string"
+          },
+          "groupType": {
+            "type": "string"
+          },
+          "created": {
+            "type": "string"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "modified": {
+            "type": "string"
+          },
+          "modifiedBy": {
+            "type": "string"
+          },
+          "users": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SigningGroupUserIdentifier"
+            }
+          }
+        }
+      },
+      "UpdateUserProfileRequest": {
+        "type": "object",
+        "properties": {
+          "userDetails": {
+            "type": "object",
+            "properties": {
+              "permissionProfileId": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "PermissionProfile": {
+        "type": "object",
+        "properties": {
+          "permissionProfileId": {
+            "type": "string"
+          },
+          "permissionProfileName": {
+            "type": "string"
+          },
+          "modifiedDateTime": {
+            "type": "string",
+            "description": "Decoded by the client as an RFC 3339 timestamp (Go: time.Time).",
+            "format": "date-time"
+          },
+          "modifiedByUsername": {
+            "type": "string"
+          }
+        }
+      },
+      "PermissionProfilesResponse": {
+        "description": "Page fields plus permissionProfiles (Go: PermissionProfilesResponse).",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Page"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "permissionProfiles": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/PermissionProfile"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "AccountInfo": {
+        "type": "object",
+        "properties": {
+          "account_id": {
+            "type": "string",
+            "description": "GUID of the account; used as accountId in eSignature and CLM paths."
+          },
+          "is_default": {
+            "type": "boolean",
+            "description": "True for the user's default account."
+          },
+          "account_name": {
+            "type": "string"
+          },
+          "base_uri": {
+            "type": "string",
+            "description": "eSignature REST host for this account."
+          },
+          "organization_id": {
+            "type": "string",
+            "description": "Declared by the client type directly on the account; the docs nest it under organization."
+          }
+        }
+      },
+      "UserInfoResponse": {
+        "type": "object",
+        "properties": {
+          "sub": {
+            "type": "string",
+            "description": "GUID of the logged-in user."
+          },
+          "name": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccountInfo"
+            }
+          }
+        }
+      },
+      "TokenResponse": {
+        "type": "object",
+        "properties": {
+          "access_token": {
+            "type": "string"
+          },
+          "token_type": {
+            "type": "string"
+          },
+          "expires_in": {
+            "type": "integer",
+            "description": "Seconds until the access token expires."
+          },
+          "refresh_token": {
+            "type": "string",
+            "description": "Required non-empty by the client for the setup flow."
+          }
+        }
+      },
+      "ClmErrorResponse": {
+        "type": "object",
+        "properties": {
+          "Error": {
+            "type": "object",
+            "properties": {
+              "UserMessage": {
+                "type": "string"
+              },
+              "DeveloperMessage": {
+                "type": "string"
+              },
+              "ErrorCode": {
+                "type": "integer",
+                "description": "CLM error code, for example 104 (Not Found)."
+              },
+              "ReferenceId": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "description": "CLM error envelope (Go: ClmErrorResponse); errors are nested under Error."
+      },
+      "ClmPage": {
+        "type": "object",
+        "properties": {
+          "First": {
+            "type": "string"
+          },
+          "Href": {
+            "type": "string"
+          },
+          "Last": {
+            "type": "string"
+          },
+          "Limit": {
+            "type": "integer"
+          },
+          "Next": {
+            "type": "string"
+          },
+          "Offset": {
+            "type": "integer"
+          },
+          "Previous": {
+            "type": "string"
+          },
+          "Total": {
+            "type": "integer"
+          }
+        },
+        "description": "Collection metadata, embedded flat in every CLM list response (Go: ClmPage)."
+      },
+      "ClmAccessType": {
+        "type": "string",
+        "description": "Folder access type; the 8 documented values.",
+        "enum": [
+          "InheritFromParentFolder",
+          "NoAccess",
+          "View",
+          "ViewCreate",
+          "ViewEdit",
+          "ViewEditDelete",
+          "ViewEditDeleteSetAccess",
+          "Custom"
+        ]
+      },
+      "ClmDiscoveryResponse": {
+        "type": "object",
+        "properties": {
+          "ApiBaseUrl": {
+            "type": "string"
+          },
+          "api_base_url": {
+            "type": "string"
+          },
+          "ObjectApiUrl": {
+            "type": "string"
+          },
+          "object_api_url": {
+            "type": "string"
+          }
+        },
+        "description": "Unproven shape: the client reads the first non-empty string among these four candidate fields, in this order.",
+        "additionalProperties": true
+      },
+      "ClmGroup": {
+        "type": "object",
+        "properties": {
+          "Href": {
+            "type": "string",
+            "description": "Group Href; the group id is its last path segment. Always sent in write bodies."
+          },
+          "Name": {
+            "type": "string",
+            "description": "Always sent in write bodies."
+          },
+          "Description": {
+            "type": "string"
+          },
+          "GroupType": {
+            "type": "string",
+            "description": "Documented possibilities: security and distribution."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "UpdatedDate": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "description": "Go: ClmGroup. Description, GroupType, CreatedDate and UpdatedDate are omitted from write bodies when empty."
+      },
+      "ClmGroupPage": {
+        "description": "Go: ClmGroupPage.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ClmPage"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Items": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ClmGroup"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ClmGroupList": {
+        "type": "object",
+        "properties": {
+          "Items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClmGroup"
+            }
+          }
+        },
+        "description": "Bare group list used in write bodies (Go: ClmGroupList)."
+      },
+      "ClmMemberGroupsPatch": {
+        "type": "object",
+        "properties": {
+          "Groups": {
+            "$ref": "#/components/schemas/ClmGroupList"
+          }
+        },
+        "description": "Body for PATCH and PUT of a member (Go: ClmMemberGroupsPatch)."
+      },
+      "ClmMember": {
+        "type": "object",
+        "properties": {
+          "Href": {
+            "type": "string",
+            "description": "Member Href; the member id is its last path segment."
+          },
+          "Email": {
+            "type": "string"
+          },
+          "UserName": {
+            "type": "string"
+          },
+          "FirstName": {
+            "type": "string"
+          },
+          "LastName": {
+            "type": "string"
+          },
+          "MiddleName": {
+            "type": "string"
+          },
+          "Role": {
+            "type": "string",
+            "description": "Documented values: Guest, LimitedSubscriber, FullSubscriber, UserAdministrator, SuperAdministrator; accounts can return others."
+          },
+          "Company": {
+            "type": "string",
+            "description": "Documented on the User schema (group members), not on Member."
+          },
+          "Department": {
+            "type": "string",
+            "description": "Documented on the User schema (group members), not on Member."
+          },
+          "Title": {
+            "type": "string",
+            "description": "Documented on the User schema (group members), not on Member."
+          },
+          "CreatedDate": {
+            "type": "string",
+            "description": "Documented on the User schema (group members), not on Member.",
+            "format": "date-time"
+          },
+          "UpdatedDate": {
+            "type": "string",
+            "description": "Documented on the User schema (group members), not on Member.",
+            "format": "date-time"
+          },
+          "ExemptFromUserSync": {
+            "type": "boolean",
+            "description": "Documented on the User schema (group members), not on Member."
+          },
+          "PortalOnly": {
+            "type": "boolean",
+            "description": "Documented on the User schema (group members), not on Member."
+          }
+        },
+        "description": "Go: ClmMember."
+      },
+      "ClmMemberPage": {
+        "description": "Go: ClmMemberPage.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ClmPage"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Items": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ClmMember"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ClmPermissionSet": {
+        "type": "object",
+        "properties": {
+          "Href": {
+            "type": "string"
+          },
+          "Name": {
+            "type": "string"
+          },
+          "Permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Privilege names."
+          }
+        }
+      },
+      "ClmPermissionSetPage": {
+        "description": "Go: ClmPermissionSetPage.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ClmPage"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Items": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ClmPermissionSet"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ClmWorkflowQueue": {
+        "type": "object",
+        "properties": {
+          "Href": {
+            "type": "string"
+          },
+          "Name": {
+            "type": "string"
+          }
+        }
+      },
+      "ClmWorkflowQueuePage": {
+        "description": "Go: ClmWorkflowQueuePage.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ClmPage"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Items": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ClmWorkflowQueue"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ClmFolderRef": {
+        "type": "object",
+        "properties": {
+          "Href": {
+            "type": "string"
+          },
+          "Name": {
+            "type": "string"
+          }
+        },
+        "description": "Folder reference (Go: ClmFolderRef)."
+      },
+      "ClmGroupSecurityItem": {
+        "type": "object",
+        "properties": {
+          "Href": {
+            "type": "string"
+          },
+          "Name": {
+            "type": "string"
+          },
+          "GroupType": {
+            "type": "string"
+          },
+          "Description": {
+            "type": "string"
+          },
+          "CreatedDate": {
+            "type": "string"
+          },
+          "UpdatedDate": {
+            "type": "string"
+          }
+        }
+      },
+      "ClmUserSecurityItem": {
+        "type": "object",
+        "properties": {
+          "Href": {
+            "type": "string"
+          },
+          "Email": {
+            "type": "string"
+          },
+          "UserName": {
+            "type": "string"
+          },
+          "FirstName": {
+            "type": "string"
+          },
+          "LastName": {
+            "type": "string"
+          },
+          "Role": {
+            "type": "string"
+          }
+        }
+      },
+      "ClmGroupSecurityEntry": {
+        "type": "object",
+        "properties": {
+          "Item": {
+            "$ref": "#/components/schemas/ClmGroupSecurityItem"
+          },
+          "AccessType": {
+            "$ref": "#/components/schemas/ClmAccessType"
+          }
+        },
+        "description": "Group entry; the group fields nest under Item, sibling of AccessType."
+      },
+      "ClmRoleSecurityEntry": {
+        "type": "object",
+        "properties": {
+          "Item": {
+            "type": "string",
+            "description": "The bare role name."
+          },
+          "AccessType": {
+            "$ref": "#/components/schemas/ClmAccessType"
+          }
+        },
+        "description": "Role entry; the client also tolerates Item as an object with Name when reading."
+      },
+      "ClmUserSecurityEntry": {
+        "type": "object",
+        "properties": {
+          "Item": {
+            "$ref": "#/components/schemas/ClmUserSecurityItem"
+          },
+          "AccessType": {
+            "$ref": "#/components/schemas/ClmAccessType"
+          }
+        },
+        "description": "User entry; the client also tolerates a flat entry without Item when reading."
+      },
+      "ClmFolderSecurity": {
+        "type": "object",
+        "properties": {
+          "Groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClmGroupSecurityEntry"
+            }
+          },
+          "Roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClmRoleSecurityEntry"
+            }
+          },
+          "Users": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClmUserSecurityEntry"
+            }
+          }
+        },
+        "description": "Explicit (non-inherited) folder security: three flat arrays by principal type, with no paging envelope (Go: ClmFolderSecurity and ClmFolderSecurityWrite). On writes the connector sends the folder's complete state and omits empty arrays."
+      },
+      "ClmFolder": {
+        "type": "object",
+        "properties": {
+          "Href": {
+            "type": "string",
+            "description": "Folder Href; the folder id is its last path segment."
+          },
+          "Name": {
+            "type": "string"
+          },
+          "Description": {
+            "type": "string"
+          },
+          "Path": {
+            "type": "string"
+          },
+          "CreatedBy": {
+            "type": "string"
+          },
+          "CreatedDate": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "UpdatedBy": {
+            "type": "string"
+          },
+          "UpdatedDate": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ParentFolder": {
+            "$ref": "#/components/schemas/ClmFolderRef"
+          },
+          "PropagateAttributeGroupsToChildren": {
+            "type": "boolean"
+          },
+          "Security": {
+            "$ref": "#/components/schemas/ClmFolderSecurity"
+          }
+        },
+        "description": "Go: ClmFolder. Security is populated only when the request used expand=Security."
+      },
+      "ClmFolderPage": {
+        "description": "Go: ClmFolderPage.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ClmPage"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "Items": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ClmFolder"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ClmChangeSecurityTaskFolder": {
+        "type": "object",
+        "properties": {
+          "Href": {
+            "type": "string",
+            "description": "Absolute Href of the folder, built from the discovered CLM base URL."
+          },
+          "Security": {
+            "$ref": "#/components/schemas/ClmFolderSecurity"
+          }
+        }
+      },
+      "ClmChangeSecurityTaskRequest": {
+        "type": "object",
+        "properties": {
+          "Folder": {
+            "$ref": "#/components/schemas/ClmChangeSecurityTaskFolder"
+          }
+        },
+        "description": "The target folder and its new security both nest under Folder (Go: ClmChangeSecurityTaskRequest)."
+      },
+      "ClmChangeSecurityTaskResponse": {
+        "type": "object",
+        "properties": {
+          "Href": {
+            "type": "string",
+            "description": "The task's own URL, polled by the client."
+          },
+          "Status": {
+            "type": "string",
+            "description": "Documented values: success, waiting, failure, processing.",
+            "enum": [
+              "success",
+              "waiting",
+              "failure",
+              "processing"
+            ]
+          }
+        },
+        "description": "Go: ClmChangeSecurityTaskResponse; the client reads only Href and Status."
+      }
+    }
+  },
+  "x-sources": {
+    "accessed": "2026-11-30",
+    "esignature": [
+      "https://raw.githubusercontent.com/docusign/OpenAPI-Specifications/master/esignature.rest.swagger-v2.1.json",
+      "https://docusign.docs.buildwithfern.com/openapi/docusign-esignature-rest-api.json"
+    ],
+    "clm": [
+      "https://docusign.docs.buildwithfern.com/openapi/api-reference-3.json",
+      "https://developers.docusign.com/docs/clm-api/clm101.md"
+    ],
+    "oauth": [
+      "https://developers.docusign.com/platform/auth/reference/user-info.md",
+      "https://developers.docusign.com/platform/auth/reference/obtain-access-token.md"
+    ]
+  }
+}
