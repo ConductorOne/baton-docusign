@@ -89,6 +89,8 @@ import (
 
 	"github.com/conductorone/baton-sdk/pkg/annotations"
 	"github.com/conductorone/baton-sdk/pkg/uhttp"
+	"github.com/grpc-ecosystem/go-grpc-middleware/logging/zap/ctxzap"
+	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -369,6 +371,16 @@ func (c *Client) doClmRequest(ctx context.Context, method string, reqURL *url.UR
 
 	errResp := &ClmErrorResponse{}
 	_, anno, err := doRequestCommon(c.wrapper, request, response, errResp)
+	if err != nil {
+		ctxzap.Extract(ctx).Error("CLM request failed",
+			zap.String("method", method),
+			zap.String("url", reqURL.String()),
+			zap.Int("error_code", errResp.Error.ErrorCode),
+			zap.String("user_message", errResp.Error.UserMessage),
+			zap.String("developer_message", errResp.Error.DeveloperMessage),
+			zap.String("reference_id", errResp.Error.ReferenceId),
+			zap.Error(err))
+	}
 	if err != nil && errResp.Error.ErrorCode != 0 {
 		// Keep CLM's ErrorCode reachable via errors.As so callers can tell apart failures
 		// that share an HTTP status (see IsClmNoWorkflowTaskGroupsError).
@@ -499,9 +511,9 @@ func (c *Client) FindSystemFolder(ctx context.Context, systemFolderType string) 
 // ListChildFolders lists the direct child folders of a CLM folder. Doc URL:
 // https://developers.docusign.com/docs/clm-api/reference/objects/folders/getchildfolders/
 //
-// A 404 with ErrorCode 104 or 109 stays NotFound: callers treat 104 as an empty sub-collection
-// (IsClmNoChildFoldersError) and 109 as a folder removed after its parent was listed. Any other
-// 404 fails the sync.
+// A 404 with ErrorCode 109 (Folder Not Found) stays NotFound: the folder was removed after its
+// parent was listed. Any other 404 fails the sync, because CLM answers 404 both for a missing
+// object and for one the caller can't see.
 //
 // Pagination: offset/limit, see package doc.
 // CLM caps a collection page at 100 items.
@@ -518,7 +530,7 @@ func (c *Client) ListChildFolders(ctx context.Context, folderID string, options 
 	var page ClmFolderPage
 	anno, err := c.doClmRequest(ctx, http.MethodGet, foldersURL, nil, &page, uhttp.WithNoCache())
 	if err != nil {
-		if !hasClmErrorCode(err, clmErrorCodeNotFound) && !hasClmErrorCode(err, clmErrorCodeFolderNotFound) {
+		if !hasClmErrorCode(err, clmErrorCodeFolderNotFound) {
 			err = clmNotFoundAsPermissionDenied(err, "CLM child folders list returned not found")
 		}
 		return nil, "", nil, fmt.Errorf("baton-docusign: failed to list child folders of CLM folder %s: %w", folderID, err)

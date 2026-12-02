@@ -35,10 +35,6 @@ Every Docusign account must be assigned at least one permission profile. If all 
 Given DocuSign CLM API limitations regarding workflow queues, the connector assumes that a "not found" response (CLM error code 104) when reading a member's workflow queues means the member has no workflow queue assigned, and returns no grants for that member. DocuSign returns the same error when the authenticated user lacks access, so to avoid losing information, make sure the authenticated user has the CLM permissions required to view every member's workflow queues (task groups).
 </Note>
 
-<Note>
-Given DocuSign CLM API limitations regarding folders, the connector treats a "not found" response (CLM error code 104) when listing a folder's subfolders as "this folder has no subfolders". DocuSign may return the same error when the authenticated user lacks access, so to avoid losing information, make sure the authenticated user can read every CLM folder from the root folder down.
-</Note>
-
 <Warning>
 If you use **OAuth Authentication** (the default, managed method), syncing CLM data requires ConductorOne's managed OAuth app to be granted the CLM API scopes on the platform side. If CLM data doesn't appear after setup, contact ConductorOne. This doesn't apply to **Custom App (Demo Environment)**, where the connector requests the CLM scopes directly using your own DocuSign app credentials.
 </Warning>

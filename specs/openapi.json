@@ -1397,7 +1397,7 @@
           "CLM Folders"
         ],
         "summary": "List the child folders of a folder",
-        "description": "Client.ListChildFolders. A 404 with ErrorCode 104 is returned as NotFound, and the connector treats it as an empty sub-collection with no folders, though CLM may also answer it when the caller lacks access. A 404 with ErrorCode 109 (Folder Not Found) is treated as the folder having been removed after its parent was listed and stays NotFound, which the SDK skips as a warning for that folder. Any other 404 fails the sync (it is re-wrapped as PermissionDenied so the SDK does not treat it as a warning).",
+        "description": "Client.ListChildFolders. A 404 with ErrorCode 109 (Folder Not Found) is treated as the folder having been removed after its parent was listed and stays NotFound, which the SDK skips as a warning for that folder. Any other 404, ErrorCode 104 included, fails the sync (it is re-wrapped as PermissionDenied so the SDK does not treat it as a warning).",
         "parameters": [
           {
             "$ref": "#/components/parameters/ClmAccountId"
