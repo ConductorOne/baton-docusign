@@ -27,7 +27,7 @@
 //
 //	GET   /oauth/userinfo                              — eSignature account discovery (ensureInitialized)
 //	GET   /api/v2/{accountId}/account                   — CLM account discovery (ensureClmInitialized)
-//	GET   /v2/{accountId}/folders/type                  — GetRootFolder (only ?systemFolder=root)
+//	GET   /v2/{accountId}/folders/type                  — GetRootFolder, FindSystemFolder
 //	GET   /v2/{accountId}/folders/{id}                  — GetFolder (supports ?expand=Security)
 //	GET   /v2/{accountId}/folders/{id}/folders           — ListChildFolders (paginated)
 //	POST  /v2/{accountId}/changesecuritytasks           — PatchFolderSecurity (create task; resolves inline)
@@ -101,8 +101,9 @@ type Server struct {
 
 	mu sync.Mutex
 
-	folders        map[string]*client.ClmFolder
-	folderChildren map[string][]string // parent folderID -> child folderIDs, insertion order preserved
+	folders         map[string]*client.ClmFolder
+	folderChildren  map[string][]string // parent folderID -> child folderIDs, insertion order preserved
+	systemFolderIDs map[string]string   // system folder type -> folderID, e.g. "root" -> "folder-root"
 
 	groups       map[string]*client.ClmGroup
 	groupOrder   []string
@@ -126,6 +127,10 @@ type Server struct {
 	forcedListMembersStatus int // when non-zero, GET .../members fails with this HTTP status, for tests
 
 	forcedRootFolderStatus int // when non-zero, GET .../folders/type fails with this HTTP status, for tests
+
+	forcedChildFoldersErrors map[string]forcedClmError // folderID -> forced GET .../folders/{id}/folders error, for tests
+
+	forcedSystemFolderErrors map[string]forcedClmError // system folder type -> forced GET .../folders/type error, for tests
 
 	lastPatchedMemberGroupHrefs map[string][]string // memberID -> the raw Href strings the last PATCH request body carried, for tests
 
@@ -167,8 +172,30 @@ func (s *Server) ForceRootFolderStatus(status int) {
 	s.forcedRootFolderStatus = status
 }
 
-// FolderParents maps every folder ID to its parent's ID, or "" for the root — for
-// asserting a folder walk reached the whole tree with the right parents.
+// forcedClmError is an HTTP status plus the CLM ErrorCode its error envelope carries.
+type forcedClmError struct {
+	status    int
+	errorCode int
+}
+
+// ForceListChildFoldersError makes GET .../folders/{id}/folders fail for exactly this
+// folderID with the given HTTP status and CLM ErrorCode.
+func (s *Server) ForceListChildFoldersError(folderID string, status, errorCode int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.forcedChildFoldersErrors[folderID] = forcedClmError{status: status, errorCode: errorCode}
+}
+
+// ForceSystemFolderError makes GET .../folders/type fail for exactly this systemFolder type
+// with the given HTTP status and CLM ErrorCode.
+func (s *Server) ForceSystemFolderError(systemFolderType string, status int, errorCode int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.forcedSystemFolderErrors[systemFolderType] = forcedClmError{status: status, errorCode: errorCode}
+}
+
+// FolderParents maps every folder ID to its parent's ID, or "" for the root and any system
+// folder outside it — for asserting a folder walk reached the whole tree with the right parents.
 func (s *Server) FolderParents() map[string]string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -193,8 +220,8 @@ func (s *Server) SetChangeSecurityTaskHrefOverride(href string) {
 
 // SetPendingChangeSecurityPolls makes the next change-security task created by this
 // server require n polls of GET .../changesecuritytasks/{id} before resolving to
-// "success" — exercises PatchFolderSecurity's awaitClmChangeSecurityTask polling loop,
-// unverified against a live tenant (see PatchFolderSecurity's doc in clm_client.go).
+// "success" — exercises PatchFolderSecurity's awaitClmChangeSecurityTask polling loop over
+// the documented waiting/processing Status values.
 func (s *Server) SetPendingChangeSecurityPolls(n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -420,6 +447,9 @@ func newState() *Server {
 	return &Server{
 		folders:                          make(map[string]*client.ClmFolder),
 		folderChildren:                   make(map[string][]string),
+		systemFolderIDs:                  make(map[string]string),
+		forcedChildFoldersErrors:         make(map[string]forcedClmError),
+		forcedSystemFolderErrors:         make(map[string]forcedClmError),
 		groups:                           make(map[string]*client.ClmGroup),
 		groupMembers:                     make(map[string][]string),
 		members:                          make(map[string]*client.ClmMember),
@@ -503,13 +533,15 @@ func (s *Server) NewClientWithToken(token string) *client.Client {
 // server on addr (e.g. "localhost:8765") instead of an ephemeral in-process
 // httptest.Server — for manually pointing a real baton-docusign binary at it via
 // --clm-base-url to exercise the CLM sync/provisioning paths against an account that
-// has no CLM subscription of its own. Blocks until the server errors or is shut down.
+// has no CLM subscription of its own. Also seeds SeedFolderTree. Blocks until the server
+// errors or is shut down.
 func RunStandalone(addr string) error {
 	s := newState()
 	s.strictAuth = false
 	s.baseURL = "http://" + addr
 
 	seed(s)
+	s.SeedFolderTree()
 
 	srv := &http.Server{
 		Addr:              addr,

@@ -180,3 +180,9 @@ jobs:
           jq -e '[.grants[] | select(.grant.entitlement.id | test("^clm_role:.+:assigned$"))] | length > 0' grants.json
           jq -e '[.grants[] | select(.grant.principal.id.resourceType == "clm_role" and (.grant.entitlement.id | startswith("clm_folder:")))] | length > 0' grants.json
           jq -e '[.grants[] | select(.grant.principal.id.resourceType == "clm_member" and (.grant.entitlement.id | startswith("clm_folder:")) and ((.grant.sources.sources // {}) | keys | any(startswith("clm_role:"))))] | length > 0' grants.json
+      - name: Check folder discovery
+        run: |
+          baton resources -f sync.c1z --output-format json > resources.json
+          # 354 = the default seed's 3 folders + the 351 SeedFolderTree adds, Home included.
+          jq -e '[.resources[] | select(.resource.id.resourceType == "clm_folder")] | length == 354' resources.json
+          jq -e '[.resources[] | select(.resource.id.resourceType == "clm_folder" and .resource.id.resource == "folder-salesforce" and .resource.parentResourceId.resource == "folder-other-sources")] | length == 1' resources.json

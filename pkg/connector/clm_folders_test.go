@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -134,25 +135,53 @@ func TestClmFolderBuilder_List_IgnoresNonFolderParent(t *testing.T) {
 }
 
 func TestClmFolderBuilder_List_ReturnsChildFolderErrors(t *testing.T) {
-	_, clmClient := clmtest.NewServer(t)
+	srv, clmClient := clmtest.NewServer(t)
+	srv.ForceListChildFoldersError("folder-templates", http.StatusNotFound, 103)
 	folderBuilder := newClmFolderBuilder(clmClient, true)
 
-	_, _, err := folderBuilder.List(context.Background(), &v2.ResourceId{ResourceType: clmFolderResourceType.Id, Resource: "folder-missing"}, rs.SyncOpAttrs{})
+	_, _, err := folderBuilder.List(context.Background(), &v2.ResourceId{ResourceType: clmFolderResourceType.Id, Resource: "folder-templates"}, rs.SyncOpAttrs{})
 	if err == nil {
-		t.Fatal("expected List to return the error for an unknown parent folder, got nil")
+		t.Fatal("expected List to return the error for a failing parent folder, got nil")
 	}
 	if status.Code(err) != codes.PermissionDenied {
-		t.Errorf("expected PermissionDenied for an unknown parent folder, got code %s (err: %v)", status.Code(err), err)
+		t.Errorf("expected PermissionDenied for a failing parent folder, got code %s (err: %v)", status.Code(err), err)
 	}
 }
 
-// TestClmFolderBuilder_List_WalksWholeFolderTree drives List the way the SDK does: one
-// unparented call, then one parented call per emitted clm_folder, against a wide and
-// deep folder tree.
+func TestClmFolderBuilder_List_SystemFolderNotFoundFailsSync(t *testing.T) {
+	srv, clmClient := clmtest.NewServer(t)
+	srv.ForceSystemFolderError("home", http.StatusNotFound, 104)
+	folderBuilder := newClmFolderBuilder(clmClient, true)
+
+	_, _, err := folderBuilder.List(context.Background(), nil, rs.SyncOpAttrs{})
+	if status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("expected PermissionDenied for a system folder 404 other than ErrorCode 108, got %v", err)
+	}
+}
+
+// TestClmFolderBuilder_List_WalksWholeFolderTree walks a wide and deep folder tree, plus a
+// Home tree outside the root.
 func TestClmFolderBuilder_List_WalksWholeFolderTree(t *testing.T) {
 	srv, clmClient := clmtest.NewServer(t)
 	srv.SeedFolderTree()
-	folderBuilder := newClmFolderBuilder(clmClient, true)
+
+	assertClmFolderWalkReachesWholeTree(t, srv, newClmFolderBuilder(clmClient, true))
+}
+
+// A leaf that CLM answers with 404 + ErrorCode 104 is an empty collection, not the end of the walk.
+func TestClmFolderBuilder_List_LeafEmptyCollectionDoesNotStopWalk(t *testing.T) {
+	srv, clmClient := clmtest.NewServer(t)
+	srv.SeedFolderTree()
+	srv.ForceListChildFoldersError("folder-trash-old-contracts", http.StatusNotFound, 104)
+
+	assertClmFolderWalkReachesWholeTree(t, srv, newClmFolderBuilder(clmClient, true))
+}
+
+// assertClmFolderWalkReachesWholeTree drives List the way the SDK does: one unparented call,
+// then one parented call per emitted clm_folder, and compares the emitted folders and their
+// parents with the mock's tree.
+func assertClmFolderWalkReachesWholeTree(t *testing.T, srv *clmtest.Server, folderBuilder *clmFolderBuilder) {
+	t.Helper()
 	ctx := context.Background()
 
 	gotParents := map[string]string{}
