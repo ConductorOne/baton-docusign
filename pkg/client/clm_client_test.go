@@ -155,7 +155,7 @@ func TestListChildFolders_LeafHasNoChildren(t *testing.T) {
 	}
 }
 
-// A 404 whose ErrorCode is neither 104 nor 109 fails the sync.
+// A 404 whose ErrorCode isn't 109 fails the sync.
 func TestListChildFolders_NotFoundIsPermissionDenied(t *testing.T) {
 	srv, clmClient := clmtest.NewServer(t)
 	srv.ForceListChildFoldersError("folder-templates", http.StatusNotFound, 103)
@@ -166,16 +166,13 @@ func TestListChildFolders_NotFoundIsPermissionDenied(t *testing.T) {
 	}
 }
 
-func TestListChildFolders_EmptyCollectionStaysNotFound(t *testing.T) {
+func TestListChildFolders_EmptyCollectionCodeIsPermissionDenied(t *testing.T) {
 	srv, clmClient := clmtest.NewServer(t)
 	srv.ForceListChildFoldersError("folder-templates", http.StatusNotFound, 104)
 
 	_, _, _, err := clmClient.ListChildFolders(context.Background(), "folder-templates", client.PageOptions{})
-	if status.Code(err) != codes.NotFound {
-		t.Fatalf("expected a NotFound error, got %v", err)
-	}
-	if !client.IsClmNoChildFoldersError(err) {
-		t.Errorf("expected IsClmNoChildFoldersError to match, got false for %v", err)
+	if status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("expected a PermissionDenied error, got %v", err)
 	}
 }
 
