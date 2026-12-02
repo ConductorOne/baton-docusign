@@ -72,7 +72,11 @@ func (f *clmFolderBuilder) ResourceType(_ context.Context) *v2.ResourceType {
 	return clmFolderResourceType
 }
 
-// List returns the root folder on the unparented call and a folder's direct children otherwise.
+// clmSystemFolderTypes are the system folder types that can sit outside the root folder's tree.
+var clmSystemFolderTypes = []string{"home", "other sources", "salesforce"}
+
+// List returns the root folder, plus any system folder outside its tree, on the unparented call
+// and a folder's direct children otherwise.
 func (f *clmFolderBuilder) List(ctx context.Context, parentResourceID *v2.ResourceId, attr rs.SyncOpAttrs) ([]*v2.Resource, *rs.SyncOpResults, error) {
 	if parentResourceID == nil {
 		rootFolder, annos, err := f.client.GetRootFolder(ctx)
@@ -83,7 +87,34 @@ func (f *clmFolderBuilder) List(ctx context.Context, parentResourceID *v2.Resour
 		if err != nil {
 			return nil, nil, err
 		}
-		return []*v2.Resource{rootResource}, &rs.SyncOpResults{Annotations: annos}, nil
+
+		topLevelResources := []*v2.Resource{rootResource}
+		emittedFolderIDs := map[string]bool{rootResource.Id.Resource: true}
+		for _, systemFolderType := range clmSystemFolderTypes {
+			systemFolder, _, err := f.client.FindSystemFolder(ctx, systemFolderType)
+			if err != nil {
+				return nil, nil, err
+			}
+			if systemFolder == nil {
+				logClmSystemFolderNotPresent(ctx, systemFolderType)
+				continue
+			}
+			// A folder with a parent is listed as a child of that parent.
+			if systemFolder.ParentFolder != nil {
+				logClmSystemFolderHasParent(ctx, systemFolderType, systemFolder.ParentFolder.Href)
+				continue
+			}
+			systemFolderResource, err := parseIntoClmFolderResource(systemFolder, nil)
+			if err != nil {
+				return nil, nil, err
+			}
+			if emittedFolderIDs[systemFolderResource.Id.Resource] {
+				continue
+			}
+			emittedFolderIDs[systemFolderResource.Id.Resource] = true
+			topLevelResources = append(topLevelResources, systemFolderResource)
+		}
+		return topLevelResources, &rs.SyncOpResults{Annotations: annos}, nil
 	}
 
 	if isUnexpectedClmFolderParent(ctx, parentResourceID) {
@@ -96,6 +127,10 @@ func (f *clmFolderBuilder) List(ctx context.Context, parentResourceID *v2.Resour
 		PageSize:  attr.PageToken.Size,
 		PageToken: attr.PageToken.Token,
 	})
+	if client.IsClmNoChildFoldersError(err) {
+		logClmFolderHasNoChildFolders(ctx, parentResourceID.Resource)
+		return nil, nil, nil
+	}
 	if err != nil {
 		return nil, nil, err
 	}

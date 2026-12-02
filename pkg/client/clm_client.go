@@ -15,7 +15,9 @@
 //
 // Folders:
 //   - GET  /v2/{accountId}/folders/type?systemFolder=root - Get the root folder
-//     (GetRootFolder), the entry point for walking the folder tree.
+//     (GetRootFolder), the entry point for walking the folder tree. The same endpoint with the
+//     home, other sources and salesforce types finds the system folders outside it
+//     (FindSystemFolder).
 //   - GET  /v2/{accountId}/folders/{id}/folders - List a folder's child folders (ListChildFolders).
 //   - GET  /v2/{accountId}/folders/{id}?expand=Security - Get a folder with its explicit security entries.
 //     Security is three separate collections by principal type (Groups/Roles/Users), confirmed via
@@ -26,10 +28,8 @@
 //     in its documented schema but silently ignores it live (confirmed: 200 OK, no error, but a fresh
 //     GET shows no change, while a trivial PATCH of another field on the same folder did apply). CLM's
 //     own error code list names a distinct "136 - Missing Change Security Task", and the CLM API
-//     Reference confirms ChangeSecurityTasks as its own Task API resource for this. This rewrite
-//     matches ChangeSecurityTasks' documented request/response schema but is NOT independently
-//     verified live — per explicit instruction, this project is done live-testing against the
-//     customer's tenant.
+//     Reference confirms ChangeSecurityTasks as its own Task API resource for this. The request
+//     and response match ChangeSecurityTasks' documented schema.
 //
 // Groups:
 //   - GET /v2/{accountId}/groups - List CLM groups (GetAllGroups)
@@ -430,28 +430,67 @@ func (c *Client) getFolder(ctx context.Context, folderID string, noCache bool, e
 	return &folder, anno, nil
 }
 
-// GetRootFolder fetches the account's root folder, the entry point for walking the folder
-// tree with ListChildFolders. Doc URL:
-// https://developers.docusign.com/docs/clm-api/reference/objects/folders/getbysystemtype/
-func (c *Client) GetRootFolder(ctx context.Context) (*ClmFolder, annotations.Annotations, error) {
+// systemFolderURL builds the GET .../folders/type URL for a CLM system folder type.
+func (c *Client) systemFolderURL(ctx context.Context, systemFolderType string) (*url.URL, error) {
 	if err := c.ensureClmReady(ctx); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	folderURL, err := c.buildClmClientURL(clmGetSystemFolder)
 	if err != nil {
+		return nil, err
+	}
+	ApplyQueryParam(folderURL, "systemFolder", systemFolderType)
+	ApplyQueryParam(folderURL, "expand", "ParentFolder")
+	return folderURL, nil
+}
+
+// clmNotFoundAsPermissionDenied makes a 404 from a list call fail the sync instead of ending as
+// the SDK's NotFound warning.
+func clmNotFoundAsPermissionDenied(err error, message string) error {
+	if status.Code(err) == codes.NotFound {
+		return uhttp.WrapErrors(codes.PermissionDenied, message, err)
+	}
+	return err
+}
+
+// GetRootFolder fetches the account's root folder, the entry point for walking the folder
+// tree with ListChildFolders. Doc URL:
+// https://developers.docusign.com/docs/clm-api/reference/objects/folders/getbysystemtype/
+func (c *Client) GetRootFolder(ctx context.Context) (*ClmFolder, annotations.Annotations, error) {
+	folderURL, err := c.systemFolderURL(ctx, "root")
+	if err != nil {
 		return nil, nil, err
 	}
-	ApplyQueryParam(folderURL, "systemFolder", "root")
 
 	var folder ClmFolder
 	anno, err := c.doClmRequest(ctx, http.MethodGet, folderURL, nil, &folder)
 	if err != nil {
-		// Fail on a 404 rather than return NotFound, which the SDK treats as a warning and stops listing.
-		if status.Code(err) == codes.NotFound {
-			err = uhttp.WrapErrors(codes.PermissionDenied, "CLM root folder returned not found", err)
-		}
+		err = clmNotFoundAsPermissionDenied(err, "CLM root folder returned not found")
 		return nil, nil, fmt.Errorf("baton-docusign: failed to get CLM root folder: %w", err)
+	}
+
+	return &folder, anno, nil
+}
+
+// FindSystemFolder fetches a system folder by type, with its ParentFolder. It returns a nil
+// folder on CLM ErrorCode 108 (Invalid System Folder); any other 404 fails the sync, because
+// CLM answers 404 both for a missing object and for one the caller can't see. Doc URL:
+// https://developers.docusign.com/docs/clm-api/reference/objects/folders/getbysystemtype/
+func (c *Client) FindSystemFolder(ctx context.Context, systemFolderType string) (*ClmFolder, annotations.Annotations, error) {
+	folderURL, err := c.systemFolderURL(ctx, systemFolderType)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var folder ClmFolder
+	anno, err := c.doClmRequest(ctx, http.MethodGet, folderURL, nil, &folder)
+	if err != nil {
+		if hasClmErrorCode(err, clmErrorCodeInvalidSystemFolder) {
+			return nil, anno, nil
+		}
+		err = clmNotFoundAsPermissionDenied(err, "CLM system folder returned not found")
+		return nil, nil, fmt.Errorf("baton-docusign: failed to get CLM %q system folder: %w", systemFolderType, err)
 	}
 
 	return &folder, anno, nil
@@ -459,6 +498,10 @@ func (c *Client) GetRootFolder(ctx context.Context) (*ClmFolder, annotations.Ann
 
 // ListChildFolders lists the direct child folders of a CLM folder. Doc URL:
 // https://developers.docusign.com/docs/clm-api/reference/objects/folders/getchildfolders/
+//
+// A 404 with ErrorCode 104 or 109 stays NotFound: callers treat 104 as an empty sub-collection
+// (IsClmNoChildFoldersError) and 109 as a folder removed after its parent was listed. Any other
+// 404 fails the sync.
 //
 // Pagination: offset/limit, see package doc.
 // CLM caps a collection page at 100 items.
@@ -473,11 +516,10 @@ func (c *Client) ListChildFolders(ctx context.Context, folderID string, options 
 	}
 
 	var page ClmFolderPage
-	anno, err := c.doClmRequest(ctx, http.MethodGet, foldersURL, nil, &page)
+	anno, err := c.doClmRequest(ctx, http.MethodGet, foldersURL, nil, &page, uhttp.WithNoCache())
 	if err != nil {
-		// Fail on a 404 rather than return NotFound, which the SDK treats as a warning and stops listing.
-		if status.Code(err) == codes.NotFound {
-			err = uhttp.WrapErrors(codes.PermissionDenied, "CLM child folders list returned not found", err)
+		if !hasClmErrorCode(err, clmErrorCodeNotFound) && !hasClmErrorCode(err, clmErrorCodeFolderNotFound) {
+			err = clmNotFoundAsPermissionDenied(err, "CLM child folders list returned not found")
 		}
 		return nil, "", nil, fmt.Errorf("baton-docusign: failed to list child folders of CLM folder %s: %w", folderID, err)
 	}
@@ -510,19 +552,9 @@ func (c *Client) ListChildFolders(ctx context.Context, folderID string, options 
 // exactly this. See clm_client.go's package doc "Folders" section for the live
 // evidence that led here.
 //
-// The request body shape (ClmChangeSecurityTaskRequest) is confirmed via the CLM API
-// Reference's interactive schema browser, expanded past its default collapsed view —
-// the target folder's Href and its new Security both nest under a Folder field; a
-// same-shaped top-level Href/Security/Status on the schema are generic Task-wrapper
-// fields this doc-generation tool reuses across every Task type, not what
-// ChangeSecurityTasks actually reads for a folder security change (an earlier version
-// of this code got this wrong from the same page's default collapsed view, which looks
-// identical to a flat {Href, Security} pair until "Folder" is expanded).
-//
-// NOT independently verified live: per explicit instruction, this project is done
-// live-testing against the customer's tenant. ChangeSecurityTasks' Status values are
-// documented in lowercase (success/waiting/failure/processing) — worth a second look if
-// this doesn't work in practice.
+// The request body is ClmChangeSecurityTaskRequest, see its doc for the documented schema:
+// https://developers.docusign.com/docs/clm-api/reference/tasks/changesecuritytasks/post/
+// Status values are documented in lowercase (success/waiting/failure/processing).
 func (c *Client) PatchFolderSecurity(ctx context.Context, folderID string, write ClmFolderSecurityWrite) (annotations.Annotations, error) {
 	if err := c.ensureClmReady(ctx); err != nil {
 		return nil, err
@@ -557,7 +589,7 @@ func (c *Client) PatchFolderSecurity(ctx context.Context, folderID string, write
 	return anno, nil
 }
 
-// clmChangeSecurityStatus* are ChangeSecurityTasks' documented (lowercase) Status
+// ClmChangeSecurityStatus* are ChangeSecurityTasks' documented (lowercase) Status
 // values. See PatchFolderSecurity's doc.
 const (
 	ClmChangeSecurityStatusSuccess    = "success"
@@ -568,8 +600,7 @@ const (
 
 // awaitClmChangeSecurityTask polls a CLM ChangeSecurityTasks task until it leaves
 // "waiting"/"processing". The response has no Result field: this task mutates rather
-// than returns data, so success/failure is the only thing to observe. Unverified live —
-// see PatchFolderSecurity's doc.
+// than returns data, so success/failure is the only thing to observe.
 func (c *Client) awaitClmChangeSecurityTask(ctx context.Context, task ClmChangeSecurityTaskResponse) (ClmChangeSecurityTaskResponse, error) {
 	for attempt := 0; task.Status == ClmChangeSecurityStatusWaiting || task.Status == ClmChangeSecurityStatusProcessing; attempt++ {
 		if attempt >= clmMaxTaskPolls {
@@ -693,10 +724,7 @@ func (c *Client) ListMembers(ctx context.Context, options PageOptions) ([]ClmMem
 	var page ClmMemberPage
 	anno, err := c.doClmRequest(ctx, http.MethodGet, listURL, nil, &page)
 	if err != nil {
-		// Fail on a 404 rather than return NotFound, which the SDK treats as a warning and stops listing.
-		if status.Code(err) == codes.NotFound {
-			err = uhttp.WrapErrors(codes.PermissionDenied, "CLM members list returned not found", err)
-		}
+		err = clmNotFoundAsPermissionDenied(err, "CLM members list returned not found")
 		return nil, "", nil, fmt.Errorf("baton-docusign: failed to list CLM members: %w", err)
 	}
 

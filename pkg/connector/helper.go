@@ -267,3 +267,23 @@ func logClmMemberHasNoWorkflowQueues(ctx context.Context, memberID string) {
 	ctxzap.Extract(ctx).Debug("baton-docusign: CLM returned Not Found (104) for member workflow queues, treating as none",
 		zap.String("member_id", memberID))
 }
+
+// logClmFolderHasNoChildFolders Debug-logs a folder whose child-folders call came back as a 404
+// with CLM ErrorCode 104 (client.IsClmNoChildFoldersError). It's treated as no subfolders.
+func logClmFolderHasNoChildFolders(ctx context.Context, folderID string) {
+	ctxzap.Extract(ctx).Debug("baton-docusign: CLM returned Not Found (104) for a folder's child folders, treating as none",
+		zap.String("folder_id", folderID))
+}
+
+// logClmSystemFolderNotPresent Debug-logs a system folder type the account lacks (ErrorCode 108).
+func logClmSystemFolderNotPresent(ctx context.Context, systemFolderType string) {
+	ctxzap.Extract(ctx).Debug("baton-docusign: CLM system folder type not present",
+		zap.String("system_folder_type", systemFolderType))
+}
+
+// logClmSystemFolderHasParent Debug-logs a system folder the root walk already lists under its parent.
+func logClmSystemFolderHasParent(ctx context.Context, systemFolderType string, parentHref string) {
+	ctxzap.Extract(ctx).Debug("baton-docusign: CLM system folder has a parent, listed by the walk under it",
+		zap.String("system_folder_type", systemFolderType),
+		zap.String("parent_href", parentHref))
+}

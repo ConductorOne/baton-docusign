@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/conductorone/baton-docusign/pkg/client"
 )
@@ -34,7 +36,7 @@ func (s *Server) handleGetFolder(w http.ResponseWriter, r *http.Request) {
 }
 
 // Doc URL: https://developers.docusign.com/docs/clm-api/reference/objects/folders/getbysystemtype/
-// Only the "root" system folder is modeled.
+// Resolves the type through systemFolderIDs; an unknown type is a 404 with ErrorCode 108.
 func (s *Server) handleGetSystemFolder(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -45,14 +47,24 @@ func (s *Server) handleGetSystemFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rootFolder, ok := s.folders[rootFolderID]
-	if r.URL.Query().Get("systemFolder") != "root" || !ok {
-		writeNotFound(w)
+	systemFolderType := r.URL.Query().Get("systemFolder")
+	if forced, ok := s.forcedSystemFolderErrors[systemFolderType]; ok {
+		writeClmError(w, forced.status, forced.errorCode, "forced system folder error")
 		return
 	}
 
-	out := *rootFolder
+	folderID, ok := s.systemFolderIDs[systemFolderType]
+	systemFolder, found := s.folders[folderID]
+	if !ok || !found {
+		writeClmError(w, http.StatusNotFound, 108, "Invalid System Folder")
+		return
+	}
+
+	out := *systemFolder
 	out.Security = client.ClmFolderSecurity{}
+	if !slices.Contains(strings.Split(r.URL.Query().Get("expand"), ","), "ParentFolder") {
+		out.ParentFolder = nil
+	}
 	writeJSON(w, out)
 }
 
@@ -62,6 +74,10 @@ func (s *Server) handleListChildFolders(w http.ResponseWriter, r *http.Request) 
 	defer s.mu.Unlock()
 
 	id := r.PathValue("id")
+	if forced, ok := s.forcedChildFoldersErrors[id]; ok {
+		writeClmError(w, forced.status, forced.errorCode, "forced child folders error")
+		return
+	}
 	if _, ok := s.folders[id]; !ok {
 		writeNotFound(w)
 		return

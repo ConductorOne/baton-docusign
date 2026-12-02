@@ -1210,12 +1210,12 @@
     },
     "/v2/{accountId}/folders/type": {
       "get": {
-        "operationId": "getClmRootFolder",
+        "operationId": "getClmSystemFolder",
         "tags": [
           "CLM Folders"
         ],
-        "summary": "Get the root folder",
-        "description": "Client.GetRootFolder. The entry point for walking the folder tree; the client always sends systemFolder=root and fails the sync on a 404.",
+        "summary": "Get a system folder",
+        "description": "Client.GetRootFolder and Client.FindSystemFolder. GetRootFolder sends systemFolder=root, the entry point for walking the folder tree, and fails the sync on a 404. FindSystemFolder sends home, other sources or salesforce and treats only ErrorCode 108 (Invalid System Folder), whatever the HTTP status, as an account without that system folder; any other 404 fails the sync, as CLM answers 404 both for a missing object and for one the caller can't see. The client always sends expand=ParentFolder; a system folder with a ParentFolder is reached by the walk from the root.",
         "parameters": [
           {
             "$ref": "#/components/parameters/ClmAccountId"
@@ -1224,10 +1224,32 @@
             "name": "systemFolder",
             "in": "query",
             "required": true,
-            "description": "System folder type. The client always sends root.",
+            "description": "System folder type. GetRootFolder sends root; FindSystemFolder sends home, other sources or salesforce.",
             "schema": {
               "type": "string",
-              "default": "root"
+              "enum": [
+                "root",
+                "home",
+                "other sources",
+                "salesforce"
+              ]
+            }
+          },
+          {
+            "name": "expand",
+            "in": "query",
+            "required": false,
+            "description": "Related data to include. Every connector call sends ParentFolder.",
+            "style": "form",
+            "explode": true,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": [
+                "ParentFolder"
+              ]
             }
           }
         ],
@@ -1375,7 +1397,7 @@
           "CLM Folders"
         ],
         "summary": "List the child folders of a folder",
-        "description": "Client.ListChildFolders. A 404 fails the sync (it is re-wrapped as PermissionDenied so the SDK does not treat it as a warning).",
+        "description": "Client.ListChildFolders. A 404 with ErrorCode 104 is returned as NotFound, and the connector treats it as an empty sub-collection with no folders, though CLM may also answer it when the caller lacks access. A 404 with ErrorCode 109 (Folder Not Found) is treated as the folder having been removed after its parent was listed and stays NotFound, which the SDK skips as a warning for that folder. Any other 404 fails the sync (it is re-wrapped as PermissionDenied so the SDK does not treat it as a warning).",
         "parameters": [
           {
             "$ref": "#/components/parameters/ClmAccountId"
