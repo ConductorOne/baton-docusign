@@ -116,6 +116,7 @@ func seed(s *Server) {
 	}
 
 	s.addFolder(rootFolderID, "Root", "")
+	s.systemFolderIDs["root"] = rootFolderID
 	s.addFolder("folder-templates", "Templates", rootFolderID)
 
 	contractsFolder := s.addFolder("folder-contracts", "Contracts", rootFolderID)
@@ -169,7 +170,8 @@ func seed(s *Server) {
 	s.memberWorkflowQueues[memberBobID] = []string{queueOnboardingID, queueEscalationsID}
 }
 
-// addFolder registers a folder under parentID ("" for the root) and returns it.
+// addFolder registers a folder under parentID ("" for the root or another top-level folder)
+// and returns it.
 func (s *Server) addFolder(id, name, parentID string) *client.ClmFolder {
 	folder := &client.ClmFolder{Name: name, Path: "/", Href: s.FolderHref(id)}
 	if parentID != "" {
@@ -193,14 +195,21 @@ func (s *Server) addChildFolders(parentID, namePrefix string, count int) []strin
 	return ids
 }
 
-// SeedFolderTree adds a deep, wide folder tree under the root, including one folder with two
-// pages of children. Kept out of the default seed so other tests' folder counts don't change.
+// SeedFolderTree adds a deep, wide tree under the root (one folder has two pages of children)
+// and a Home tree outside it to exercise the extra top-level path. Not in the default seed, so
+// other tests' folder counts don't change.
 func (s *Server) SeedFolderTree() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	s.addFolder("folder-other-sources", "Other Sources", rootFolderID)
 	s.addFolder("folder-salesforce", "Salesforce", "folder-other-sources")
+	s.systemFolderIDs["other sources"] = "folder-other-sources"
+	s.systemFolderIDs["salesforce"] = "folder-salesforce"
+
+	s.addFolder("folder-home", "Home", "")
+	s.addChildFolders("folder-home", "Personal", 3)
+	s.systemFolderIDs["home"] = "folder-home"
 	s.addFolder("folder-agreements", "Agreements", rootFolderID)
 	s.addFolder("folder-company", "Company", rootFolderID)
 

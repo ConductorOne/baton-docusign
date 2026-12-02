@@ -151,8 +151,9 @@ that responsibility now lives entirely in `Connector.Validate()`'s upfront
 `EnsureClmReady()` gate (see above), which runs once, before any CLM builder's `List()`
 executes. `clm_member`, `clm_role`, `clm_group`, `clm_permission_set`, `clm_folder`, and
 `clm_workflow_queue` all behave identically here: if `Validate()` passed, their `List()`
-bodies just call the API (`clm_role` reads the members list) and propagate whatever error
-comes back, same as any other resource type. An earlier
+bodies just call the API (`clm_role` reads the members list) and propagate the errors
+that come back, same as any other resource type, apart from the CLM 404 cases described
+under the permissions assumptions below. An earlier
 version of this connector had each CLM builder run its own per-type tolerance check
 instead (with `clm_workflow_queue` as a deliberate exception that failed loud where the
 others didn't) — that logic has been removed now that `Validate()` covers it once, upfront,
@@ -197,6 +198,13 @@ treated as "this member has no workflow queues" and returns empty grants. To avo
 information, make sure the authenticated user has the CLM permissions required to view
 every member's workflow queues (task groups).
 
+**Folder permissions assumption.** CLM may answer `GET .../folders/{id}/folders` with HTTP
+404 and CLM error code 104 instead of an empty list, and the same 404/104 may also mean the
+caller lacks access. The connector treats a 104 as "this folder has no subfolders", so make
+sure the authenticated user can read every CLM folder from the root folder down. Looking up
+the `home`, `other sources` and `salesforce` system folders skips a type only on CLM error
+code 108 ("Invalid System Folder"); any other 404 fails the sync.
+
 The CLM Object API's base URL is resolved via a separate account discovery call
 (`GET /api/v2/{accountId}/account` on `auth.springcm.com`/`authuat.springcm.com`,
 authenticated with the same access token), confirmed via DocuSign's CLM API 101
@@ -206,12 +214,9 @@ implementation time, so the connector checks a short list of likely field names
 field names it received if none match — that error message is the first thing to check
 if the connector can't resolve the CLM base URL against a real account.
 
-Folders (`clm_folder`) are discovered by walking the folder tree from the root. The
-unparented `List` call returns the root folder (`GET /v2/{accountId}/folders/type?systemFolder=root`),
-and every folder carries a `ChildResourceType` annotation, so the SDK calls `List` again
-with that folder as the parent. That call lists the folder's direct children
-(`GET /v2/{accountId}/folders/{id}/folders`, paged with `pageSortParams.offset`/`limit`).
-Each folder's parent folder is its `ParentResourceId`; the root folder has none.
+ConductorOne syncs every CLM folder reachable from the root folder, at any depth, plus the
+home, other sources and salesforce system folders when they sit outside it. The API user
+needs read access from the root folder down.
 
 # Getting Started
 
