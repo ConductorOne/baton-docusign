@@ -268,13 +268,6 @@ func logClmMemberHasNoWorkflowQueues(ctx context.Context, memberID string) {
 		zap.String("member_id", memberID))
 }
 
-// logClmFolderHasNoChildFolders Debug-logs a folder whose child-folders call came back as a 404
-// with CLM ErrorCode 104 (client.IsClmNoChildFoldersError). It's treated as no subfolders.
-func logClmFolderHasNoChildFolders(ctx context.Context, folderID string) {
-	ctxzap.Extract(ctx).Debug("baton-docusign: CLM returned Not Found (104) for a folder's child folders, treating as none",
-		zap.String("folder_id", folderID))
-}
-
 // logClmSystemFolderNotPresent Debug-logs a system folder type the account lacks (ErrorCode 108).
 func logClmSystemFolderNotPresent(ctx context.Context, systemFolderType string) {
 	ctxzap.Extract(ctx).Debug("baton-docusign: CLM system folder type not present",
