@@ -82,8 +82,18 @@ func (e *ClmAPIError) Error() string { return e.err.Error() }
 
 func (e *ClmAPIError) Unwrap() error { return e.err }
 
-// clmErrorCodeNotFound is CLM's generic "Not Found" ErrorCode, returned with HTTP 404.
-const clmErrorCodeNotFound = 104
+// CLM ErrorCodes this connector tells apart from a plain HTTP status.
+const (
+	clmErrorCodeNotFound            = 104 // generic "Not Found", returned with HTTP 404
+	clmErrorCodeInvalidSystemFolder = 108 // "Invalid System Folder"
+	clmErrorCodeFolderNotFound      = 109 // "Folder Not Found"
+)
+
+// hasClmErrorCode reports whether err carries a CLM ErrorCode equal to errorCode.
+func hasClmErrorCode(err error, errorCode int) bool {
+	var apiErr *ClmAPIError
+	return errors.As(err, &apiErr) && apiErr.ErrorCode == errorCode
+}
 
 // IsClmNoWorkflowTaskGroupsError reports whether err from GET
 // .../members/{id}/workflowqueues is a 404 with ErrorCode 104 ("Workflow task groups not
@@ -94,10 +104,14 @@ const clmErrorCodeNotFound = 104
 // so callers treat a match as "no task groups" (see the README's CLM section). A 404
 // without ErrorCode 104 and every 401/403 don't match.
 func IsClmNoWorkflowTaskGroupsError(err error) bool {
-	var apiErr *ClmAPIError
-	return status.Code(err) == codes.NotFound &&
-		errors.As(err, &apiErr) &&
-		apiErr.ErrorCode == clmErrorCodeNotFound
+	return status.Code(err) == codes.NotFound && hasClmErrorCode(err, clmErrorCodeNotFound)
+}
+
+// IsClmNoChildFoldersError reports whether err from GET .../folders/{id}/folders is a 404 with
+// ErrorCode 104. CLM answers an empty workflow-queue list this way; for child folders that is
+// unconfirmed, and the same response may also mean the caller lacks access.
+func IsClmNoChildFoldersError(err error) bool {
+	return status.Code(err) == codes.NotFound && hasClmErrorCode(err, clmErrorCodeNotFound)
 }
 
 // ClmFolder represents a CLM Folder object.
@@ -129,15 +143,12 @@ type ClmFolderPage struct {
 	Items []ClmFolder `json:"Items"`
 }
 
-// ClmChangeSecurityTaskResponse is CLM's ChangeSecurityTasks response envelope — per
-// the CLM API Reference's documented "Task.ChangeSecurityTask" schema (confirmed live
-// via the rendered doc site, not just its collapsed default view — see
-// ClmChangeSecurityTaskRequest's doc for why that distinction mattered here). The full
-// schema also lists top-level Folder and Security fields alongside Href/Status, but
-// PatchFolderSecurity only needs Status to decide success/failure; Href is this task's
-// own poll URL, echoed back from the create call. Status uses a lowercase vocabulary —
-// see PatchFolderSecurity's doc in clm_client.go.
-// Not independently confirmed live (no more live-testing against the customer tenant).
+// ClmChangeSecurityTaskResponse is CLM's ChangeSecurityTasks response envelope. The documented
+// "Task.ChangeSecurityTask" schema also lists top-level Folder and Security fields alongside
+// Href/Status, but PatchFolderSecurity only needs Status to decide success/failure; Href is this
+// task's own poll URL, echoed back from the create call. Status is lowercase, see
+// PatchFolderSecurity's doc in clm_client.go. Documented shape:
+// https://developers.docusign.com/docs/clm-api/reference/tasks/changesecuritytasks/post/
 type ClmChangeSecurityTaskResponse struct {
 	Href   string `json:"Href"`
 	Status string `json:"Status"`
@@ -382,15 +393,9 @@ func (e *ClmUserSecurityEntry) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// ClmChangeSecurityTaskRequest is the request body for POST .../changesecuritytasks —
-// see PatchFolderSecurity's doc in clm_client.go. Confirmed via the CLM API Reference's
-// interactive schema browser (its default collapsed view initially looked like a flat
-// {Href, Security} pair sibling to Status — an earlier version of this struct assumed
-// exactly that — but expanding "Folder" shows it's the *complete* Folder object schema,
-// itself carrying its own nested Href and Security fields; the outer Href/Security
-// alongside Status are generic Task-wrapper fields this doc-generation tool reuses
-// across every Task type, not what ChangeSecurityTasks actually reads for a folder
-// security change). The target folder and its new security both nest under Folder.
+// ClmChangeSecurityTaskRequest is the request body for POST .../changesecuritytasks. It sends
+// Href and Security inside Folder; the schema also lists both at the task level, with no example:
+// https://developers.docusign.com/docs/clm-api/reference/tasks/changesecuritytasks/post/
 type ClmChangeSecurityTaskRequest struct {
 	Folder ClmChangeSecurityTaskFolder `json:"Folder"`
 }
@@ -414,14 +419,8 @@ type ClmChangeSecurityTaskFolder struct {
 // Security are undocumented, and sending the complete state is correct either way.
 //
 // Entries serialize via ClmGroupSecurityEntry/ClmUserSecurityEntry's MarshalJSON, so a
-// PATCH sends the same {Item: {...}, AccessType} shape confirmed live on reads. This
-// WAS tested live, against a disposable folder created and deleted solely for the
-// check — and had no effect: see clm_client.go's package doc "Folders" section for the
-// full evidence chain. Neither this shape nor a flat {Href, AccessType} one worked,
-// with either PATCH or PUT; a distinct CLM error code ("136 - Missing Change Security
-// Task") suggests the real mechanism is a dedicated Task API endpoint, not this generic
-// object Patch. Grant/Revoke on clm_folder are NOT confirmed to work against a real CLM
-// tenant — this is a known, open gap, not a residual unconfirmed assumption.
+// write sends the same {Item: {...}, AccessType} shape the read side decodes. It is sent
+// through ChangeSecurityTasks (see PatchFolderSecurity's doc), not the generic Folders Patch.
 type ClmFolderSecurityWrite struct {
 	Groups []ClmGroupSecurityEntry `json:"Groups,omitempty"`
 	Roles  []ClmRoleSecurityEntry  `json:"Roles,omitempty"`
