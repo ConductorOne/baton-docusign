@@ -107,13 +107,6 @@ func IsClmNoWorkflowTaskGroupsError(err error) bool {
 	return status.Code(err) == codes.NotFound && hasClmErrorCode(err, clmErrorCodeNotFound)
 }
 
-// IsClmNoChildFoldersError reports whether err from GET .../folders/{id}/folders is a 404 with
-// ErrorCode 104. CLM answers an empty workflow-queue list this way; for child folders that is
-// unconfirmed, and the same response may also mean the caller lacks access.
-func IsClmNoChildFoldersError(err error) bool {
-	return status.Code(err) == codes.NotFound && hasClmErrorCode(err, clmErrorCodeNotFound)
-}
-
 // ClmFolder represents a CLM Folder object.
 type ClmFolder struct {
 	Href                               string        `json:"Href"`

@@ -168,13 +168,17 @@ func TestClmFolderBuilder_List_WalksWholeFolderTree(t *testing.T) {
 	assertClmFolderWalkReachesWholeTree(t, srv, newClmFolderBuilder(clmClient, true))
 }
 
-// A leaf that CLM answers with 404 + ErrorCode 104 is an empty collection, not the end of the walk.
-func TestClmFolderBuilder_List_LeafEmptyCollectionDoesNotStopWalk(t *testing.T) {
+// A 404 with ErrorCode 104 fails the sync like any other 404 except 109.
+func TestClmFolderBuilder_List_EmptyCollectionCodeFailsSync(t *testing.T) {
 	srv, clmClient := clmtest.NewServer(t)
 	srv.SeedFolderTree()
 	srv.ForceListChildFoldersError("folder-trash-old-contracts", http.StatusNotFound, 104)
+	folderBuilder := newClmFolderBuilder(clmClient, true)
 
-	assertClmFolderWalkReachesWholeTree(t, srv, newClmFolderBuilder(clmClient, true))
+	_, _, err := folderBuilder.List(context.Background(), &v2.ResourceId{ResourceType: clmFolderResourceType.Id, Resource: "folder-trash-old-contracts"}, rs.SyncOpAttrs{})
+	if status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("expected PermissionDenied for a child folder list 404 with ErrorCode 104, got %v", err)
+	}
 }
 
 // assertClmFolderWalkReachesWholeTree drives List the way the SDK does: one unparented call,

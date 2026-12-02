@@ -127,10 +127,6 @@ func (f *clmFolderBuilder) List(ctx context.Context, parentResourceID *v2.Resour
 		PageSize:  attr.PageToken.Size,
 		PageToken: attr.PageToken.Token,
 	})
-	if client.IsClmNoChildFoldersError(err) {
-		logClmFolderHasNoChildFolders(ctx, parentResourceID.Resource)
-		return nil, nil, nil
-	}
 	if err != nil {
 		return nil, nil, err
 	}
