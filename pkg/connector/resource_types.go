@@ -96,11 +96,12 @@ var (
 	}
 
 	// clmFolderResourceType represents CLM folders and their security assignments
-	// (folder security is modeled as this resource type's Entitlements/Grants).
+	// (folder security is modeled as this resource type's Entitlements/Grants). Folders
+	// nest, so the type is its own ChildResourceType, like each folder instance.
 	clmFolderResourceType = &v2.ResourceType{
 		Id:          "clm_folder",
 		DisplayName: "CLM Folder",
-		Annotations: annotations.New(&v2.SkipEntitlements{}, &v2.OptInRequired{}),
+		Annotations: annotations.New(&v2.SkipEntitlements{}, &v2.OptInRequired{}, &v2.ChildResourceType{ResourceTypeId: "clm_folder"}),
 	}
 
 	// clmWorkflowQueueResourceType represents the CLM API's WorkflowQueue object — see

@@ -15,10 +15,8 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// TestPatchFolderSecurity_PollsUntilSuccess is a regression test for
-// PatchFolderSecurity's awaitClmChangeSecurityTask branch — unverified against a live
-// tenant (see PatchFolderSecurity's doc in clm_client.go), so this mock-driven test is
-// this branch's only coverage.
+// TestPatchFolderSecurity_PollsUntilSuccess covers PatchFolderSecurity's
+// awaitClmChangeSecurityTask branch: a "waiting" task is polled until it resolves to "success".
 func TestPatchFolderSecurity_PollsUntilSuccess(t *testing.T) {
 	original := client.ClmChangeSecurityTaskPollInterval
 	client.ClmChangeSecurityTaskPollInterval = time.Millisecond
@@ -157,12 +155,93 @@ func TestListChildFolders_LeafHasNoChildren(t *testing.T) {
 	}
 }
 
+// A 404 whose ErrorCode is neither 104 nor 109 fails the sync.
 func TestListChildFolders_NotFoundIsPermissionDenied(t *testing.T) {
-	_, clmClient := clmtest.NewServer(t)
+	srv, clmClient := clmtest.NewServer(t)
+	srv.ForceListChildFoldersError("folder-templates", http.StatusNotFound, 103)
 
-	_, _, _, err := clmClient.ListChildFolders(context.Background(), "folder-missing", client.PageOptions{})
+	_, _, _, err := clmClient.ListChildFolders(context.Background(), "folder-templates", client.PageOptions{})
 	if status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("expected a PermissionDenied error, got %v", err)
+	}
+}
+
+func TestListChildFolders_EmptyCollectionStaysNotFound(t *testing.T) {
+	srv, clmClient := clmtest.NewServer(t)
+	srv.ForceListChildFoldersError("folder-templates", http.StatusNotFound, 104)
+
+	_, _, _, err := clmClient.ListChildFolders(context.Background(), "folder-templates", client.PageOptions{})
+	if status.Code(err) != codes.NotFound {
+		t.Fatalf("expected a NotFound error, got %v", err)
+	}
+	if !client.IsClmNoChildFoldersError(err) {
+		t.Errorf("expected IsClmNoChildFoldersError to match, got false for %v", err)
+	}
+}
+
+func TestListChildFolders_FolderNotFoundStaysNotFound(t *testing.T) {
+	srv, clmClient := clmtest.NewServer(t)
+	srv.ForceListChildFoldersError("folder-templates", http.StatusNotFound, 109)
+
+	_, _, _, err := clmClient.ListChildFolders(context.Background(), "folder-templates", client.PageOptions{})
+	if status.Code(err) != codes.NotFound {
+		t.Fatalf("expected a NotFound error, got %v", err)
+	}
+}
+
+func TestFindSystemFolder_AbsentTypeReturnsNil(t *testing.T) {
+	_, clmClient := clmtest.NewServer(t)
+
+	folder, _, err := clmClient.FindSystemFolder(context.Background(), "home")
+	if err != nil {
+		t.Fatalf("FindSystemFolder: %v", err)
+	}
+	if folder != nil {
+		t.Errorf("expected no folder for a system folder type the account lacks, got %+v", folder)
+	}
+}
+
+func TestFindSystemFolder_InvalidSystemFolderCodeReturnsNil(t *testing.T) {
+	srv, clmClient := clmtest.NewServer(t)
+	srv.ForceSystemFolderError("salesforce", http.StatusBadRequest, 108)
+
+	folder, _, err := clmClient.FindSystemFolder(context.Background(), "salesforce")
+	if err != nil {
+		t.Fatalf("FindSystemFolder: %v", err)
+	}
+	if folder != nil {
+		t.Errorf("expected no folder on ErrorCode 108, got %+v", folder)
+	}
+}
+
+func TestFindSystemFolder_NotFoundIsPermissionDenied(t *testing.T) {
+	srv, clmClient := clmtest.NewServer(t)
+	srv.ForceSystemFolderError("salesforce", http.StatusNotFound, 104)
+
+	_, _, err := clmClient.FindSystemFolder(context.Background(), "salesforce")
+	if status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("expected a PermissionDenied error, got %v", err)
+	}
+}
+
+func TestFindSystemFolder_ReturnsParentFolder(t *testing.T) {
+	srv, clmClient := clmtest.NewServer(t)
+	srv.SeedFolderTree()
+
+	otherSources, _, err := clmClient.FindSystemFolder(context.Background(), "other sources")
+	if err != nil {
+		t.Fatalf("FindSystemFolder(other sources): %v", err)
+	}
+	if otherSources == nil || otherSources.ParentFolder == nil || client.IDFromHref(otherSources.ParentFolder.Href) != "folder-root" {
+		t.Fatalf("expected other sources with parent folder-root, got %+v", otherSources)
+	}
+
+	home, _, err := clmClient.FindSystemFolder(context.Background(), "home")
+	if err != nil {
+		t.Fatalf("FindSystemFolder(home): %v", err)
+	}
+	if home == nil || home.ParentFolder != nil {
+		t.Fatalf("expected home with no parent folder, got %+v", home)
 	}
 }
 
