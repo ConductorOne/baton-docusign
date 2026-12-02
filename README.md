@@ -153,11 +153,10 @@ executes. `clm_member`, `clm_role`, `clm_group`, `clm_permission_set`, `clm_fold
 `clm_workflow_queue` all behave identically here: if `Validate()` passed, their `List()`
 bodies just call the API (`clm_role` reads the members list) and propagate the errors
 that come back, same as any other resource type, apart from the CLM 404 cases described
-under the permissions assumptions below. An earlier
-version of this connector had each CLM builder run its own per-type tolerance check
-instead (with `clm_workflow_queue` as a deliberate exception that failed loud where the
-others didn't) — that logic has been removed now that `Validate()` covers it once, upfront,
-for all 6 types uniformly.
+below. An earlier version of this connector had each CLM builder run its own per-type
+tolerance check instead (with `clm_workflow_queue` as a deliberate exception that failed
+loud where the others didn't) — that logic has been removed now that `Validate()` covers
+it once, upfront, for all 6 types uniformly.
 
 CLM permission sets sync for visibility only — DocuSign's CLM API has no endpoint to
 assign or unassign a permission set, so they cannot be granted or revoked through this
@@ -198,12 +197,11 @@ treated as "this member has no workflow queues" and returns empty grants. To avo
 information, make sure the authenticated user has the CLM permissions required to view
 every member's workflow queues (task groups).
 
-**Folder permissions assumption.** CLM may answer `GET .../folders/{id}/folders` with HTTP
-404 and CLM error code 104 instead of an empty list, and the same 404/104 may also mean the
-caller lacks access. The connector treats a 104 as "this folder has no subfolders", so make
-sure the authenticated user can read every CLM folder from the root folder down. Looking up
-the `home`, `other sources` and `salesforce` system folders skips a type only on CLM error
-code 108 ("Invalid System Folder"); any other 404 fails the sync.
+**Folder permissions.** The authenticated user must be able to read every CLM folder from
+the root folder down, plus the `home`, `other sources` and `salesforce` system folders. A 404
+while listing a folder's subfolders fails the sync, except CLM error code 109 ("Folder Not
+Found"), returned when a folder is removed during the sync. Looking up a system folder skips
+a type only on CLM error code 108 ("Invalid System Folder"); any other 404 fails the sync.
 
 The CLM Object API's base URL is resolved via a separate account discovery call
 (`GET /api/v2/{accountId}/account` on `auth.springcm.com`/`authuat.springcm.com`,
