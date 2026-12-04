@@ -41,12 +41,6 @@ func (s *Server) handleGetSystemFolder(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.forcedRootFolderStatus != 0 {
-		w.WriteHeader(s.forcedRootFolderStatus)
-		_ = json.NewEncoder(w).Encode(client.ClmErrorResponse{})
-		return
-	}
-
 	systemFolderType := r.URL.Query().Get("systemFolder")
 	if forced, ok := s.forcedSystemFolderErrors[systemFolderType]; ok {
 		writeClmError(w, forced.status, forced.errorCode, "forced system folder error")
@@ -84,28 +78,19 @@ func (s *Server) handleListChildFolders(w http.ResponseWriter, r *http.Request) 
 	}
 
 	page, meta := pageSlice(r, s.folderChildren[id])
-	items := make([]client.ClmFolder, 0, len(page))
+	items := make([]*client.ClmFolder, 0, len(page))
 	for _, childID := range page {
 		child := *s.folders[childID]
 		child.Security = client.ClmFolderSecurity{}
-		items = append(items, child)
+		items = append(items, &child)
 	}
 	writeJSON(w, client.ClmFolderPage{ClmPage: meta, Items: items})
 }
 
-// Doc URL: https://developers.docusign.com/docs/clm-api/reference/objects/folders/patch/
-//
-// Replaces the folder's entire Security list with whatever body.Security contains,
-// rather than merging/upserting into the existing list. The real API's merge-vs-
-// replace semantics here are genuinely undocumented either way, so this picks the
-// stricter of the two equally-plausible interpretations deliberately: the connector
-// (clm_folders.go's Grant/Revoke) always sends the complete list back, specifically
-// because it's safe under replace semantics too. Modeling this endpoint as a merge
-// would hide a regression to sending just the one changed entry — replace surfaces it
-// immediately as other principals' entries disappearing.
 // Doc URL: https://developers.docusign.com/docs/clm-api/reference/tasks/changesecuritytasks/post/
-// Simulates PatchFolderSecurity's real endpoint (ChangeSecurityTasks), not the generic
-// Folders Patch this replaced — see clm_client.go's PatchFolderSecurity doc for why.
+// Simulates PatchFolderSecurity's endpoint (ChangeSecurityTasks), not the generic Folders
+// PATCH, which ignores a Security payload. CLM doesn't document merge vs replace, so the mock
+// replaces the whole Security list: a Grant/Revoke that sends only one entry drops the others.
 func (s *Server) handleCreateChangeSecurityTask(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -85,7 +86,7 @@ func TestGetRootFolder(t *testing.T) {
 
 func TestGetRootFolder_NotFoundIsPermissionDenied(t *testing.T) {
 	srv, clmClient := clmtest.NewServer(t)
-	srv.ForceRootFolderStatus(http.StatusNotFound)
+	srv.ForceSystemFolderError("root", http.StatusNotFound, 0)
 
 	_, _, err := clmClient.GetRootFolder(context.Background())
 	if err == nil {
@@ -106,6 +107,7 @@ func TestListChildFolders_Pagination(t *testing.T) {
 	}{
 		{"explicit page size", 60, []int{60, 60, 30}},
 		{"default page size", 0, []int{100, 50}},
+		{"page size above CLM's cap", 500, []int{100, 50}},
 	}
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -155,34 +157,18 @@ func TestListChildFolders_LeafHasNoChildren(t *testing.T) {
 	}
 }
 
-// A 404 whose ErrorCode isn't 109 fails the sync.
+// A 404 fails the sync whatever its ErrorCode, 104 (Not Found) and 109 (Folder Not Found) included.
 func TestListChildFolders_NotFoundIsPermissionDenied(t *testing.T) {
-	srv, clmClient := clmtest.NewServer(t)
-	srv.ForceListChildFoldersError("folder-templates", http.StatusNotFound, 103)
+	for _, errorCode := range []int{103, 104, 109} {
+		t.Run(strconv.Itoa(errorCode), func(t *testing.T) {
+			srv, clmClient := clmtest.NewServer(t)
+			srv.ForceListChildFoldersError("folder-templates", http.StatusNotFound, errorCode)
 
-	_, _, _, err := clmClient.ListChildFolders(context.Background(), "folder-templates", client.PageOptions{})
-	if status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("expected a PermissionDenied error, got %v", err)
-	}
-}
-
-func TestListChildFolders_EmptyCollectionCodeIsPermissionDenied(t *testing.T) {
-	srv, clmClient := clmtest.NewServer(t)
-	srv.ForceListChildFoldersError("folder-templates", http.StatusNotFound, 104)
-
-	_, _, _, err := clmClient.ListChildFolders(context.Background(), "folder-templates", client.PageOptions{})
-	if status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("expected a PermissionDenied error, got %v", err)
-	}
-}
-
-func TestListChildFolders_FolderNotFoundStaysNotFound(t *testing.T) {
-	srv, clmClient := clmtest.NewServer(t)
-	srv.ForceListChildFoldersError("folder-templates", http.StatusNotFound, 109)
-
-	_, _, _, err := clmClient.ListChildFolders(context.Background(), "folder-templates", client.PageOptions{})
-	if status.Code(err) != codes.NotFound {
-		t.Fatalf("expected a NotFound error, got %v", err)
+			_, _, _, err := clmClient.ListChildFolders(context.Background(), "folder-templates", client.PageOptions{})
+			if status.Code(err) != codes.PermissionDenied {
+				t.Fatalf("expected a PermissionDenied error, got %v", err)
+			}
+		})
 	}
 }
 
@@ -198,16 +184,18 @@ func TestFindSystemFolder_AbsentTypeReturnsNil(t *testing.T) {
 	}
 }
 
-func TestFindSystemFolder_InvalidSystemFolderCodeReturnsNil(t *testing.T) {
-	srv, clmClient := clmtest.NewServer(t)
-	srv.ForceSystemFolderError("salesforce", http.StatusBadRequest, 108)
+// ErrorCode 108 means an absent type only on a 404.
+func TestFindSystemFolder_InvalidSystemFolderCodeWithoutNotFoundFails(t *testing.T) {
+	for _, httpStatus := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusInternalServerError} {
+		t.Run(strconv.Itoa(httpStatus), func(t *testing.T) {
+			srv, clmClient := clmtest.NewServer(t)
+			srv.ForceSystemFolderError("salesforce", httpStatus, 108)
 
-	folder, _, err := clmClient.FindSystemFolder(context.Background(), "salesforce")
-	if err != nil {
-		t.Fatalf("FindSystemFolder: %v", err)
-	}
-	if folder != nil {
-		t.Errorf("expected no folder on ErrorCode 108, got %+v", folder)
+			folder, _, err := clmClient.FindSystemFolder(context.Background(), "salesforce")
+			if err == nil {
+				t.Fatalf("expected an error for ErrorCode 108 with HTTP %d, got folder %+v", httpStatus, folder)
+			}
+		})
 	}
 }
 
@@ -239,6 +227,21 @@ func TestFindSystemFolder_ReturnsParentFolder(t *testing.T) {
 	}
 	if home == nil || home.ParentFolder != nil {
 		t.Fatalf("expected home with no parent folder, got %+v", home)
+	}
+}
+
+// GetFolder serves sync, so its 404 fails the sync; GetFolderFresh serves provisioning and keeps NotFound.
+func TestGetFolder_NotFoundIsPermissionDenied(t *testing.T) {
+	_, clmClient := clmtest.NewServer(t)
+
+	_, _, err := clmClient.GetFolder(context.Background(), "folder-does-not-exist", "Security")
+	if status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("expected GetFolder to return PermissionDenied, got %v", err)
+	}
+
+	_, _, err = clmClient.GetFolderFresh(context.Background(), "folder-does-not-exist", "Security")
+	if status.Code(err) != codes.NotFound {
+		t.Fatalf("expected GetFolderFresh to return NotFound, got %v", err)
 	}
 }
 
@@ -348,12 +351,9 @@ func TestGetGroupMembers(t *testing.T) {
 }
 
 func TestGetMemberGroups_PaginatesAcrossPages(t *testing.T) {
-	// Regression test: GetMemberGroups previously issued a single unpaginated request
-	// and silently truncated any member with more groups than fit on one page — a
-	// Critical bug, since Revoke's full-replace Put then wiped every group beyond
-	// page 1. GetMemberGroups pages internally at the client's DefaultPageSize (100,
-	// not caller-configurable), so member-frank is seeded with 105 groups — the
-	// smallest count that forces a real second request rather than fitting on one page.
+	// A truncated group list would make Revoke's full-replace Put wipe every group past
+	// page 1. GetMemberGroups pages at CLM's page cap (clmMaxPageSize, 100), so
+	// member-frank has 105 groups, the smallest count that forces a second request.
 	srv, c := clmtest.NewServer(t)
 	ctx := context.Background()
 
@@ -473,10 +473,8 @@ func TestListMembers_NotFoundIsPermissionDenied(t *testing.T) {
 }
 
 func TestListPermissionSets_Pagination(t *testing.T) {
-	// The connector-layer bug fixed in this project's second review round was that
-	// clmPermissionSetBuilder.List() never threaded this client method's pagination
-	// token. This test confirms the underlying client method itself is fully
-	// paginated; the connector-layer test confirms the builder consumes it correctly.
+	// Pins that the client method paginates; the connector-layer test covers the builder
+	// threading its token.
 	_, c := clmtest.NewServer(t)
 	ctx := context.Background()
 
