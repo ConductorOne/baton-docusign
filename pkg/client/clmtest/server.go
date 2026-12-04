@@ -126,8 +126,6 @@ type Server struct {
 
 	forcedListMembersStatus int // when non-zero, GET .../members fails with this HTTP status, for tests
 
-	forcedRootFolderStatus int // when non-zero, GET .../folders/type fails with this HTTP status, for tests
-
 	forcedChildFoldersErrors map[string]forcedClmError // folderID -> forced GET .../folders/{id}/folders error, for tests
 
 	forcedSystemFolderErrors map[string]forcedClmError // system folder type -> forced GET .../folders/type error, for tests
@@ -163,13 +161,6 @@ func (s *Server) ForceListMembersStatus(status int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.forcedListMembersStatus = status
-}
-
-// ForceRootFolderStatus makes GET .../folders/type fail with the given HTTP status.
-func (s *Server) ForceRootFolderStatus(status int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.forcedRootFolderStatus = status
 }
 
 // forcedClmError is an HTTP status plus the CLM ErrorCode its error envelope carries.

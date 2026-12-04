@@ -10,11 +10,8 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// TestClmErrorResponse_Message is a regression test: a live 401 from a real CLM tenant
-// returned {"Error":{"UserMessage":"Access Denied","DeveloperMessage":"Access
-// Denied","ErrorCode":103,...}} — the previous top-level "Message" field assumption
-// never matched this shape, so every real CLM error surfaced as "unknown CLM API
-// error" regardless of what CLM actually reported.
+// TestClmErrorResponse_Message parses CLM's error envelope in the shape a live CLM tenant
+// returned it: {"Error":{"UserMessage":...,"DeveloperMessage":...,"ErrorCode":...}}.
 func TestClmErrorResponse_Message(t *testing.T) {
 	t.Run("parses a real CLM error envelope", func(t *testing.T) {
 		body := `{"Error":{"HttpStatusCode":401,"UserMessage":"Access Denied","DeveloperMessage":"Access Denied","ErrorCode":103,"ReferenceId":"4c2e455a-9d5e-42c8-8328-cf25bfec684f"}}`
@@ -22,7 +19,7 @@ func TestClmErrorResponse_Message(t *testing.T) {
 		if err := json.Unmarshal([]byte(body), &e); err != nil {
 			t.Fatalf("Unmarshal: %v", err)
 		}
-		if want := "CLM API error 103: Access Denied"; e.Message() != want {
+		if want := "CLM API error 103: Access Denied [ReferenceId 4c2e455a-9d5e-42c8-8328-cf25bfec684f]"; e.Message() != want {
 			t.Errorf("Message() = %q, want %q", e.Message(), want)
 		}
 	})
@@ -34,6 +31,17 @@ func TestClmErrorResponse_Message(t *testing.T) {
 			t.Fatalf("Unmarshal: %v", err)
 		}
 		if want := "CLM API error 103: Access Denied (token missing impersonation scope)"; e.Message() != want {
+			t.Errorf("Message() = %q, want %q", e.Message(), want)
+		}
+	})
+
+	t.Run("appends DeveloperMessage before ReferenceId", func(t *testing.T) {
+		body := `{"Error":{"UserMessage":"Access Denied","DeveloperMessage":"token missing impersonation scope","ErrorCode":103,"ReferenceId":"ref-1"}}`
+		var e ClmErrorResponse
+		if err := json.Unmarshal([]byte(body), &e); err != nil {
+			t.Fatalf("Unmarshal: %v", err)
+		}
+		if want := "CLM API error 103: Access Denied (token missing impersonation scope) [ReferenceId ref-1]"; e.Message() != want {
 			t.Errorf("Message() = %q, want %q", e.Message(), want)
 		}
 	})
@@ -57,14 +65,9 @@ func TestClmErrorResponse_Message(t *testing.T) {
 	})
 }
 
-// TestClmUserSecurityEntry_UnmarshalJSON is a regression test for a review finding:
-// ClmUserSecurityEntry's wire shape is unconfirmed live (unlike Groups), and the
-// original UnmarshalJSON only handled the nested {Item:{...}} shape — a flat
-// {Href,...} response would have decoded with Href == "" silently (a missing "Item"
-// key leaves a struct-typed field at its zero value, not a decode error), and since
-// clmFolderSecurityToWrite round-trips the complete security state on every
-// Grant/Revoke, that would blank and then drop every other user's folder access on an
-// unrelated write.
+// TestClmUserSecurityEntry_UnmarshalJSON pins both wire shapes: decoding a flat
+// {Href,...} entry as nested would leave Href "" silently, and the full-state round trip
+// in Grant/Revoke would then drop every other user's folder access.
 func TestClmUserSecurityEntry_UnmarshalJSON(t *testing.T) {
 	t.Run("nested Item shape (Groups' confirmed shape)", func(t *testing.T) {
 		body := `{"Item":{"Href":"https://clm.example.com/v2/acct/members/1","Email":"a@example.com"},"AccessType":"View"}`
@@ -152,11 +155,9 @@ func TestClmGroupSecurityEntry_UnmarshalJSON(t *testing.T) {
 	})
 }
 
-// TestClmRoleSecurityEntry_UnmarshalJSON is a regression test for a review finding:
-// Item was a bare Go string, confirmed live only as a flat string — if CLM ever nests
-// Roles the way Groups turned out to be nested, json.Unmarshal would hard-error
-// decoding a JSON object into a string field, failing every clm_folder read/Grant/
-// Revoke on that folder instead of just the one entry.
+// TestClmRoleSecurityEntry_UnmarshalJSON: Roles' Item is confirmed live only as a flat
+// string; if CLM ever nests it like Groups, decoding must not fail every clm_folder read,
+// Grant and Revoke on that folder.
 func TestClmRoleSecurityEntry_UnmarshalJSON(t *testing.T) {
 	t.Run("flat string shape (confirmed live)", func(t *testing.T) {
 		body := `{"AccessType":"View","Item":"FullSubscriber"}`

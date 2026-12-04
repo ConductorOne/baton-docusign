@@ -2,6 +2,7 @@ package connector
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/conductorone/baton-docusign/pkg/client"
 	v2 "github.com/conductorone/baton-sdk/pb/c1/connector/v2"
@@ -40,7 +41,7 @@ func (b *clmPermissionSetBuilder) List(ctx context.Context, _ *v2.ResourceId, at
 		PageToken: pageToken,
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("baton-docusign: listing CLM permission sets: %w", err)
 	}
 
 	for _, ps := range permissionSets {

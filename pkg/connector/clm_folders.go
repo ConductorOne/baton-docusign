@@ -75,13 +75,13 @@ func (f *clmFolderBuilder) ResourceType(_ context.Context) *v2.ResourceType {
 // clmSystemFolderTypes are the system folder types that can sit outside the root folder's tree.
 var clmSystemFolderTypes = []string{"home", "other sources", "salesforce"}
 
-// List returns the root folder, plus any system folder outside its tree, on the unparented call
-// and a folder's direct children otherwise.
+// List returns the root and system folders on the unparented call and a folder's direct
+// children otherwise.
 func (f *clmFolderBuilder) List(ctx context.Context, parentResourceID *v2.ResourceId, attr rs.SyncOpAttrs) ([]*v2.Resource, *rs.SyncOpResults, error) {
 	if parentResourceID == nil {
 		rootFolder, annos, err := f.client.GetRootFolder(ctx)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, fmt.Errorf("baton-docusign: listing CLM folders: %w", err)
 		}
 		rootResource, err := parseIntoClmFolderResource(rootFolder, nil)
 		if err != nil {
@@ -91,20 +91,22 @@ func (f *clmFolderBuilder) List(ctx context.Context, parentResourceID *v2.Resour
 		topLevelResources := []*v2.Resource{rootResource}
 		emittedFolderIDs := map[string]bool{rootResource.Id.Resource: true}
 		for _, systemFolderType := range clmSystemFolderTypes {
-			systemFolder, _, err := f.client.FindSystemFolder(ctx, systemFolderType)
+			systemFolder, systemFolderAnnos, err := f.client.FindSystemFolder(ctx, systemFolderType)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, fmt.Errorf("baton-docusign: listing CLM folders: %w", err)
 			}
 			if systemFolder == nil {
 				logClmSystemFolderNotPresent(ctx, systemFolderType)
 				continue
 			}
-			// A folder with a parent is listed as a child of that parent.
+			annos = systemFolderAnnos
+			// Emitted with its real parent, so it syncs even if the walk never reaches that parent,
+			// and a walk that does reach it emits the same parent.
+			var systemFolderParentID *v2.ResourceId
 			if systemFolder.ParentFolder != nil {
-				logClmSystemFolderHasParent(ctx, systemFolderType, systemFolder.ParentFolder.Href)
-				continue
+				systemFolderParentID = &v2.ResourceId{ResourceType: clmFolderResourceType.Id, Resource: clmIDFromHref(systemFolder.ParentFolder.Href)}
 			}
-			systemFolderResource, err := parseIntoClmFolderResource(systemFolder, nil)
+			systemFolderResource, err := parseIntoClmFolderResource(systemFolder, systemFolderParentID)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -117,22 +119,17 @@ func (f *clmFolderBuilder) List(ctx context.Context, parentResourceID *v2.Resour
 		return topLevelResources, &rs.SyncOpResults{Annotations: annos}, nil
 	}
 
-	if isUnexpectedClmFolderParent(ctx, parentResourceID) {
-		return nil, nil, nil
-	}
-
-	var resources []*v2.Resource
-
 	folders, nextPageToken, annos, err := f.client.ListChildFolders(ctx, parentResourceID.Resource, client.PageOptions{
 		PageSize:  attr.PageToken.Size,
 		PageToken: attr.PageToken.Token,
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("baton-docusign: listing CLM folders: %w", err)
 	}
 
+	resources := make([]*v2.Resource, 0, len(folders))
 	for _, folder := range folders {
-		folderResource, err := parseIntoClmFolderResource(&folder, parentResourceID)
+		folderResource, err := parseIntoClmFolderResource(folder, parentResourceID)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -495,13 +492,17 @@ func newClmFolderBuilder(c *client.Client, includeRoles bool) *clmFolderBuilder 
 }
 
 func parseIntoClmFolderResource(folder *client.ClmFolder, parentResourceID *v2.ResourceId) (*v2.Resource, error) {
-	return rs.NewResource(
+	folderResource, err := rs.NewResource(
 		folder.Name,
 		clmFolderResourceType,
 		clmIDFromHref(folder.Href),
 		rs.WithParentResourceID(parentResourceID),
 		rs.WithAnnotation(&v2.ChildResourceType{ResourceTypeId: clmFolderResourceType.Id}),
 	)
+	if err != nil {
+		return nil, fmt.Errorf("baton-docusign: failed to build CLM folder resource: %w", err)
+	}
+	return folderResource, nil
 }
 
 // clmAccessTypeForSlug maps a static entitlement slug back to its CLM AccessType.
@@ -516,9 +517,7 @@ func clmAccessTypeForSlug(slug string) (string, bool) {
 
 // clmSlugForAccessType determines which (if any) of the 5 static entitlement slugs an
 // AccessType value corresponds to. Every folder-security entry (Group, Role, or User)
-// carries AccessType directly — confirmed via DocuSign's own Folders.Patch reference
-// page that there is no separate granular-boolean-flags representation to fall back
-// to (an earlier version of this function assumed one; that assumption was wrong).
+// carries AccessType directly.
 func clmSlugForAccessType(accessType string) (string, bool) {
 	for _, fe := range clmFolderEntitlements {
 		if fe.accessType == accessType {
