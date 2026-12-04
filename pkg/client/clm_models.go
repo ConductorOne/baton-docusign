@@ -56,6 +56,8 @@ type ClmErrorResponse struct {
 	} `json:"Error"`
 }
 
+// Message renders the CLM error envelope, ErrorCode and ReferenceId included; with neither
+// UserMessage nor DeveloperMessage it returns a generic message.
 func (e *ClmErrorResponse) Message() string {
 	primary := e.Error.UserMessage
 	if primary == "" {
@@ -64,10 +66,14 @@ func (e *ClmErrorResponse) Message() string {
 	if primary == "" {
 		return "unknown CLM API error"
 	}
+	message := fmt.Sprintf("CLM API error %d: %s", e.Error.ErrorCode, primary)
 	if e.Error.UserMessage != "" && e.Error.DeveloperMessage != "" && e.Error.DeveloperMessage != e.Error.UserMessage {
-		return fmt.Sprintf("CLM API error %d: %s (%s)", e.Error.ErrorCode, primary, e.Error.DeveloperMessage)
+		message += fmt.Sprintf(" (%s)", e.Error.DeveloperMessage)
 	}
-	return fmt.Sprintf("CLM API error %d: %s", e.Error.ErrorCode, primary)
+	if e.Error.ReferenceId != "" {
+		message += fmt.Sprintf(" [ReferenceId %s]", e.Error.ReferenceId)
+	}
+	return message
 }
 
 // ClmAPIError wraps a failed CLM request's error with the ErrorCode CLM returned in its
@@ -82,8 +88,17 @@ func (e *ClmAPIError) Error() string { return e.err.Error() }
 
 func (e *ClmAPIError) Unwrap() error { return e.err }
 
-// clmErrorCodeNotFound is CLM's generic "Not Found" ErrorCode, returned with HTTP 404.
-const clmErrorCodeNotFound = 104
+// CLM ErrorCodes this connector tells apart from a plain HTTP status.
+const (
+	clmErrorCodeNotFound            = 104 // generic "Not Found", returned with HTTP 404
+	clmErrorCodeInvalidSystemFolder = 108 // "Invalid System Folder"
+)
+
+// hasClmErrorCode reports whether err carries a CLM ErrorCode equal to errorCode.
+func hasClmErrorCode(err error, errorCode int) bool {
+	var apiErr *ClmAPIError
+	return errors.As(err, &apiErr) && apiErr.ErrorCode == errorCode
+}
 
 // IsClmNoWorkflowTaskGroupsError reports whether err from GET
 // .../members/{id}/workflowqueues is a 404 with ErrorCode 104 ("Workflow task groups not
@@ -94,10 +109,7 @@ const clmErrorCodeNotFound = 104
 // so callers treat a match as "no task groups" (see the README's CLM section). A 404
 // without ErrorCode 104 and every 401/403 don't match.
 func IsClmNoWorkflowTaskGroupsError(err error) bool {
-	var apiErr *ClmAPIError
-	return status.Code(err) == codes.NotFound &&
-		errors.As(err, &apiErr) &&
-		apiErr.ErrorCode == clmErrorCodeNotFound
+	return status.Code(err) == codes.NotFound && hasClmErrorCode(err, clmErrorCodeNotFound)
 }
 
 // ClmFolder represents a CLM Folder object.
@@ -123,62 +135,35 @@ type ClmFolderRef struct {
 	Name string `json:"Name,omitempty"`
 }
 
-// ClmFolderPage is the paginated collection of ClmFolder (e.g. from Search).
+// ClmFolderPage is the paginated collection of ClmFolder (e.g. a folder's child folders).
 type ClmFolderPage struct {
 	ClmPage
-	Items []ClmFolder `json:"Items"`
+	Items []*ClmFolder `json:"Items"`
 }
 
-// ClmFolderSearchTaskResponse is CLM's FolderSearchTasks response envelope — the same
-// shape whether returned by the initial POST (create) or a poll GET on the task's own
-// Href. Confirmed live for the POST/"Success" case (Result already populated with the
-// same Items/Offset/Limit/Total/Next fields as every other CLM list endpoint); the CLM
-// Task API 101 docs describe the identical {Status, Href, Result} envelope for
-// DocumentSearchTasks, CLM's sibling search-task resource — see SearchFolders' doc in
-// clm_client.go for what's confirmed vs. assumed.
-type ClmFolderSearchTaskResponse struct {
-	Status string         `json:"Status"`
-	Href   string         `json:"Href"`
-	Result *ClmFolderPage `json:"Result,omitempty"`
-}
-
-// ClmChangeSecurityTaskResponse is CLM's ChangeSecurityTasks response envelope — per
-// the CLM API Reference's documented "Task.ChangeSecurityTask" schema (confirmed live
-// via the rendered doc site, not just its collapsed default view — see
-// ClmChangeSecurityTaskRequest's doc for why that distinction mattered here). The full
-// schema also lists top-level Folder and Security fields alongside Href/Status, but
-// PatchFolderSecurity only needs Status to decide success/failure; Href is this task's
-// own poll URL, echoed back from the create call. Status uses a distinct, lowercase
-// vocabulary from FolderSearchTasks — see PatchFolderSecurity's doc in clm_client.go.
-// Not independently confirmed live (no more live-testing against the customer tenant).
+// ClmChangeSecurityTaskResponse is CLM's ChangeSecurityTasks response envelope. The documented
+// "Task.ChangeSecurityTask" schema also lists top-level Folder and Security fields alongside
+// Href/Status, but PatchFolderSecurity only needs Status to decide success/failure; Href is this
+// task's own poll URL, echoed back from the create call. Status is lowercase, see
+// PatchFolderSecurity's doc in clm_client.go. Documented shape:
+// https://developers.docusign.com/docs/clm-api/reference/tasks/changesecuritytasks/post/
 type ClmChangeSecurityTaskResponse struct {
 	Href   string `json:"Href"`
 	Status string `json:"Status"`
 }
 
-// ClmFolderSecurity is a folder's explicit (non-inherited) security assignments.
-// Confirmed live against a real CLM tenant (GetFolder?expand=Security) to be three
-// SEPARATE, flat (non-paginated) arrays by principal type — no First/Href/Last/Limit/
-// Next/Offset/Previous/Total pagination envelope wraps them the way every other CLM
-// list response does; an earlier version of this struct wrapped each in a page type
-// based on an unconfirmed reading of the Folders.Patch reference page, which caused a
-// live sync to fail entirely with a JSON unmarshal error (array where an object with an
-// Items field was expected).
+// ClmFolderSecurity is a folder's explicit (non-inherited) security assignments, as
+// GetFolder?expand=Security returns them live: three flat arrays by principal type, with
+// no pagination envelope, unlike other CLM lists.
 type ClmFolderSecurity struct {
 	Groups []ClmGroupSecurityEntry `json:"Groups,omitempty"`
 	Roles  []ClmRoleSecurityEntry  `json:"Roles,omitempty"`
 	Users  []ClmUserSecurityEntry  `json:"Users,omitempty"`
 }
 
-// ClmGroupSecurityEntry is one folder-security grant to a CLM Group. Confirmed live:
-// the wire shape nests the group's own fields under an "Item" key, sibling to
-// AccessType — {"Item": {"Href":...,"Name":...,...}, "AccessType":"View"} — not a flat
-// merge of AccessType into the group's fields as an earlier version of this struct
-// assumed (that assumption was never actually confirmed against a live tenant, despite
-// its doc comment's claim otherwise). Kept as a flat Go struct via custom (Un)MarshalJSON
-// so callers in pkg/connector/clm_folders.go don't need to know about the wire-level
-// nesting — mirrors ClmRoleSecurityEntry's existing bare-Item shape, just for an object
-// Item instead of a string one.
+// ClmGroupSecurityEntry is one folder-security grant to a CLM Group. Live, the wire shape
+// nests the group's fields under "Item", sibling to AccessType ({"Item": {"Href":...,
+// "Name":...}, "AccessType":"View"}); custom (Un)MarshalJSON keeps the Go struct flat.
 type ClmGroupSecurityEntry struct {
 	AccessType  string
 	Href        string
@@ -244,7 +229,7 @@ func (e *ClmGroupSecurityEntry) UnmarshalJSON(data []byte) error {
 		// group's real folder access under replace semantics. Reports only the
 		// top-level key names, not data itself — a group entry's raw JSON can carry
 		// Name/Description that shouldn't end up verbatim in a sync task error.
-		return fmt.Errorf("baton-docusign: CLM group security entry has no Href — unrecognized wire shape (keys: %v)", clmTopLevelKeys(data))
+		return fmt.Errorf("CLM group security entry has no Href — unrecognized wire shape (keys: %v)", clmTopLevelKeys(data))
 	}
 	*e = ClmGroupSecurityEntry{
 		AccessType:  wire.AccessType,
@@ -293,7 +278,7 @@ func (e *ClmRoleSecurityEntry) UnmarshalJSON(data []byte) error {
 				Name string `json:"Name"`
 			}
 			if err2 := json.Unmarshal(wire.Item, &obj); err2 != nil {
-				return fmt.Errorf("baton-docusign: CLM role security entry Item is neither a string nor an object with Name: %w", err)
+				return fmt.Errorf("CLM role security entry Item is neither a string nor an object with Name: %w", err)
 			}
 			name = obj.Name
 		}
@@ -302,19 +287,12 @@ func (e *ClmRoleSecurityEntry) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// ClmUserSecurityEntry is one folder-security grant to a CLM Member (user). Read via a
-// custom UnmarshalJSON tolerating both ClmGroupSecurityEntry's confirmed nested
-// {Item: {...}, AccessType} wire shape and a flat {Href, AccessType, ...} one: Users'
-// shape isn't independently confirmed live (every populated folder-security entry found
-// on the live tenant this was tested against was a Group), and guessing wrong on a
-// struct-typed Item field fails silently (a missing key leaves Item's fields at their
-// zero value, not a decode error) rather than loudly — see the review finding that
-// caught this: every existing user's Href would decode as "", and since
-// clmFolderSecurityToWrite round-trips the complete security state on every
-// Grant/Revoke, an unrelated write could silently blank and then drop every other
-// user's folder access. Deliberately doesn't repeat every field ClmMember has
-// (Address*, City, Company, etc.): Grant/Revoke only ever need Href to identify the
-// member, never reconstruct a full member profile from a security entry.
+// ClmUserSecurityEntry is one folder-security grant to a CLM Member (user). Its
+// UnmarshalJSON accepts both the nested {Item: {...}, AccessType} shape Groups use and a
+// flat {Href, AccessType, ...} one, since Users' shape isn't confirmed live. An entry with no
+// Href in either shape fails the decode: clmFolderSecurityToWrite round-trips the complete
+// security state, so an empty Href would make an unrelated Grant/Revoke drop every other
+// user's access. Grant/Revoke only need Href, so ClmMember's other fields are not repeated.
 type ClmUserSecurityEntry struct {
 	AccessType string
 	Href       string
@@ -381,7 +359,7 @@ func (e *ClmUserSecurityEntry) UnmarshalJSON(data []byte) error {
 		// top-level key names, not data itself — this error propagates out through
 		// Grants/Grant/Revoke into the sync task's own error, and a member entry's raw
 		// JSON can carry Email/FirstName/LastName that shouldn't end up there verbatim.
-		return fmt.Errorf("baton-docusign: CLM user security entry has no Href — unrecognized wire shape (keys: %v)", clmTopLevelKeys(data))
+		return fmt.Errorf("CLM user security entry has no Href — unrecognized wire shape (keys: %v)", clmTopLevelKeys(data))
 	}
 	*e = ClmUserSecurityEntry{
 		AccessType: wire.AccessType,
@@ -395,15 +373,9 @@ func (e *ClmUserSecurityEntry) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// ClmChangeSecurityTaskRequest is the request body for POST .../changesecuritytasks —
-// see PatchFolderSecurity's doc in clm_client.go. Confirmed via the CLM API Reference's
-// interactive schema browser (its default collapsed view initially looked like a flat
-// {Href, Security} pair sibling to Status — an earlier version of this struct assumed
-// exactly that — but expanding "Folder" shows it's the *complete* Folder object schema,
-// itself carrying its own nested Href and Security fields; the outer Href/Security
-// alongside Status are generic Task-wrapper fields this doc-generation tool reuses
-// across every Task type, not what ChangeSecurityTasks actually reads for a folder
-// security change). The target folder and its new security both nest under Folder.
+// ClmChangeSecurityTaskRequest is the request body for POST .../changesecuritytasks. It sends
+// Href and Security inside Folder; the schema also lists both at the task level, with no example:
+// https://developers.docusign.com/docs/clm-api/reference/tasks/changesecuritytasks/post/
 type ClmChangeSecurityTaskRequest struct {
 	Folder ClmChangeSecurityTaskFolder `json:"Folder"`
 }
@@ -423,18 +395,12 @@ type ClmChangeSecurityTaskFolder struct {
 // Total metadata to send, mirroring ClmGroupList's precedent for the same reason on
 // member-groups writes. Grant/Revoke always populate all three fields with the
 // folder's complete current security (see clm_folders.go's clmFolderSecurityToWrite),
-// not just the one changed entry: Folders.Patch's merge-vs-replace semantics for
+// not just the one changed entry: ChangeSecurityTasks' merge-vs-replace semantics for
 // Security are undocumented, and sending the complete state is correct either way.
 //
 // Entries serialize via ClmGroupSecurityEntry/ClmUserSecurityEntry's MarshalJSON, so a
-// PATCH sends the same {Item: {...}, AccessType} shape confirmed live on reads. This
-// WAS tested live, against a disposable folder created and deleted solely for the
-// check — and had no effect: see clm_client.go's package doc "Folders" section for the
-// full evidence chain. Neither this shape nor a flat {Href, AccessType} one worked,
-// with either PATCH or PUT; a distinct CLM error code ("136 - Missing Change Security
-// Task") suggests the real mechanism is a dedicated Task API endpoint, not this generic
-// object Patch. Grant/Revoke on clm_folder are NOT confirmed to work against a real CLM
-// tenant — this is a known, open gap, not a residual unconfirmed assumption.
+// write sends the same {Item: {...}, AccessType} shape the read side decodes. It is sent
+// through ChangeSecurityTasks (see PatchFolderSecurity's doc), not the generic Folders Patch.
 type ClmFolderSecurityWrite struct {
 	Groups []ClmGroupSecurityEntry `json:"Groups,omitempty"`
 	Roles  []ClmRoleSecurityEntry  `json:"Roles,omitempty"`

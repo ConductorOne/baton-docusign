@@ -246,11 +246,11 @@ func (c *Client) fetchUserInfo(ctx context.Context) (*UserInfoResponse, error) {
 	_, _, err = c.doRequest(ctx, http.MethodGet, userInfoURL, nil, &userInfo)
 	if err != nil {
 		// Wrap the error so baton-sdk can handle retries
-		return nil, fmt.Errorf("baton-docusign: failed to fetch user info: %w", err)
+		return nil, fmt.Errorf("failed to fetch user info: %w", err)
 	}
 
 	if len(userInfo.Accounts) == 0 {
-		return nil, fmt.Errorf("baton-docusign: no accounts found in user info response")
+		return nil, fmt.Errorf("no accounts found in user info response")
 	}
 
 	return &userInfo, nil
@@ -266,7 +266,7 @@ func selectAccount(accounts []AccountInfo, configAccountId string) (*AccountInfo
 				return &account, nil
 			}
 		}
-		return nil, fmt.Errorf("baton-docusign: configured account ID %q not found", configAccountId)
+		return nil, fmt.Errorf("configured account ID %q not found", configAccountId)
 	}
 	for _, account := range accounts {
 		if account.IsDefault {
