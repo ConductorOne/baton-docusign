@@ -6,29 +6,12 @@ import (
 	"testing"
 )
 
-// TestGetClmNextToken_ComputesFromRequestNotResponse is a regression test covering
-// failure modes raised in review, none of which were confirmed against a live CLM
-// account:
+// TestGetClmNextToken_ComputesFromRequestNotResponse pins getClmNextToken's stop rules:
 //
-//  1. getClmNextToken used to derive the next offset from the response's own Offset
-//     field. If the API doesn't echo that back accurately, the token never advances,
-//     looping the SDK's own pagination driver indefinitely. Deriving nextOffset from
-//     the request instead of the response fixes that specific case; maxClmListPages
-//     (see TestGetClmNextToken_CapsRunawayPagination) is the backstop for the more
-//     general case where the API ignores the offset entirely.
-//  2. Trusting the response's Total field to decide when to stop risks the opposite
-//     failure: if Total is zero or absent, terminating as soon as
-//     requestOffset+itemCount >= total (i.e. immediately, since total is 0) would
-//     silently drop every resource beyond page one.
-//  3. A short page (fewer items than requested) normally means "last page" — the
-//     common case for REST APIs that honor the requested limit — so it stops
-//     pagination unless hasNext (the response's own Next field, non-empty) explicitly
-//     says otherwise. An earlier version instead kept paginating on any short page
-//     whenever Total was unreliable, which traded that hypothetical risk for a more
-//     concrete one: the extra request it issued past a short page targets an
-//     out-of-range offset, and if the API rejects that with a 4xx instead of an empty
-//     200, the whole sync would fail on what was otherwise a complete, successful
-//     result — flagged in review by two reviewers independently.
+//  1. The next offset comes from the request, not the response's Offset, so a response
+//     that doesn't echo it back can't stall the token.
+//  2. A zero or absent Total doesn't end listing after page one.
+//  3. A short page ends listing unless Next or a positive Total says there is more.
 func TestGetClmNextToken_ComputesFromRequestNotResponse(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -217,9 +200,9 @@ func TestClmExtractBaseURLField_FindsRecognizedFieldRegardlessOfShape(t *testing
 	}
 }
 
-// TestValidateClmURL is a regression test for a review finding: an exact-host check
+// TestValidateClmURL pins the domain-family check: an exact-host check
 // against the discovered CLM base URL would hard-fail every Task API call the first
-// time CLM legitimately serves a task/result href from a sibling host — this package's
+// time CLM legitimately serves a task href from a sibling host — this package's
 // own confirmed base-URL-resolution flow already spans two unrelated domains
 // (*.clm.docusign.net for the Object API, auth.springcm.com for discovery), so
 // validateClmURL checks domain family instead of exact host equality.

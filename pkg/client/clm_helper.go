@@ -8,6 +8,9 @@ import (
 	"strconv"
 )
 
+// clmMaxPageSize is CLM's documented maximum limit: https://developers.docusign.com/docs/clm-api/clm101/object-api
+const clmMaxPageSize = 100
+
 // clmRequestedPage records what a paged CLM request actually asked for — offset and
 // page size — so the response can be paginated against ground truth instead of trusting
 // response fields that were never confirmed to be populated reliably (see
@@ -27,7 +30,7 @@ type clmRequestedPage struct {
 func preparePagedRequestClm(baseURL *url.URL, endpoint string, options PageOptions) (*url.URL, clmRequestedPage, error) {
 	endpointURL, err := url.Parse(endpoint)
 	if err != nil {
-		return nil, clmRequestedPage{}, fmt.Errorf("baton-docusign: invalid CLM endpoint: %w", err)
+		return nil, clmRequestedPage{}, fmt.Errorf("invalid CLM endpoint: %w", err)
 	}
 
 	fullURL := baseURL.ResolveReference(endpointURL)
@@ -38,7 +41,7 @@ func preparePagedRequestClm(baseURL *url.URL, endpoint string, options PageOptio
 	if options.PageToken != "" {
 		decoded, err := decodeClmPageToken(options.PageToken)
 		if err != nil {
-			return nil, clmRequestedPage{}, fmt.Errorf("baton-docusign: invalid CLM page token: %w", err)
+			return nil, clmRequestedPage{}, fmt.Errorf("invalid CLM page token: %w", err)
 		}
 		offset = decoded.Offset
 		requests = decoded.Requests
@@ -46,8 +49,8 @@ func preparePagedRequestClm(baseURL *url.URL, endpoint string, options PageOptio
 	q.Set("pageSortParams.offset", strconv.Itoa(offset))
 
 	pageSize := options.PageSize
-	if pageSize <= 0 {
-		pageSize = DefaultPageSize
+	if pageSize <= 0 || pageSize > clmMaxPageSize {
+		pageSize = clmMaxPageSize
 	}
 	q.Set("pageSortParams.limit", strconv.Itoa(pageSize))
 
@@ -112,7 +115,7 @@ func getClmNextToken(requested clmRequestedPage, itemCount int, hasNext bool, to
 		}
 	}
 	if pageEstimate >= maxClmListPages {
-		return "", fmt.Errorf("baton-docusign: exceeded %d pages paginating a CLM list — the API may be ignoring the requested offset", maxClmListPages)
+		return "", fmt.Errorf("exceeded %d pages paginating a CLM list — the API may be ignoring the requested offset", maxClmListPages)
 	}
 
 	return encodeClmPageToken(&clmPageToken{Offset: nextOffset, Requests: nextRequests}), nil
