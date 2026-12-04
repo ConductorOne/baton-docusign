@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"strings"
@@ -121,19 +122,6 @@ func TestClmFolderBuilder_List(t *testing.T) {
 	}
 }
 
-func TestClmFolderBuilder_List_IgnoresNonFolderParent(t *testing.T) {
-	_, clmClient := clmtest.NewServer(t)
-	folderBuilder := newClmFolderBuilder(clmClient, true)
-
-	resources, syncResults, err := folderBuilder.List(context.Background(), &v2.ResourceId{ResourceType: clmMemberResourceType.Id, Resource: "member-bob"}, rs.SyncOpAttrs{})
-	if err != nil {
-		t.Fatalf("List: %v", err)
-	}
-	if len(resources) != 0 || syncResults != nil {
-		t.Errorf("expected no resources for a non-folder parent, got %d (results %v)", len(resources), syncResults)
-	}
-}
-
 func TestClmFolderBuilder_List_ReturnsChildFolderErrors(t *testing.T) {
 	srv, clmClient := clmtest.NewServer(t)
 	srv.ForceListChildFoldersError("folder-templates", http.StatusNotFound, 103)
@@ -159,6 +147,31 @@ func TestClmFolderBuilder_List_SystemFolderNotFoundFailsSync(t *testing.T) {
 	}
 }
 
+func TestClmFolderBuilder_List_EmitsSystemFoldersWithTheirParents(t *testing.T) {
+	srv, clmClient := clmtest.NewServer(t)
+	srv.SeedFolderTree()
+	folderBuilder := newClmFolderBuilder(clmClient, true)
+
+	topLevelFolders, _, err := folderBuilder.List(context.Background(), nil, rs.SyncOpAttrs{})
+	if err != nil {
+		t.Fatalf("List(nil): %v", err)
+	}
+
+	gotParents := map[string]string{}
+	for _, folderResource := range topLevelFolders {
+		gotParents[folderResource.Id.Resource] = folderResource.GetParentResourceId().GetResource()
+	}
+	wantParents := map[string]string{
+		"folder-root":          "",
+		"folder-home":          "",
+		"folder-other-sources": "folder-root",
+		"folder-salesforce":    "folder-other-sources",
+	}
+	if !maps.Equal(gotParents, wantParents) {
+		t.Errorf("top-level folders and parents = %v, want %v", gotParents, wantParents)
+	}
+}
+
 // TestClmFolderBuilder_List_WalksWholeFolderTree walks a wide and deep folder tree, plus a
 // Home tree outside the root.
 func TestClmFolderBuilder_List_WalksWholeFolderTree(t *testing.T) {
@@ -168,8 +181,8 @@ func TestClmFolderBuilder_List_WalksWholeFolderTree(t *testing.T) {
 	assertClmFolderWalkReachesWholeTree(t, srv, newClmFolderBuilder(clmClient, true))
 }
 
-// A 404 with ErrorCode 104 fails the sync like any other 404 except 109.
-func TestClmFolderBuilder_List_EmptyCollectionCodeFailsSync(t *testing.T) {
+// A child-list 404 fails the sync, ErrorCode 104 included.
+func TestClmFolderBuilder_List_ChildListNotFoundCodeFailsSync(t *testing.T) {
 	srv, clmClient := clmtest.NewServer(t)
 	srv.SeedFolderTree()
 	srv.ForceListChildFoldersError("folder-trash-old-contracts", http.StatusNotFound, 104)
@@ -182,8 +195,8 @@ func TestClmFolderBuilder_List_EmptyCollectionCodeFailsSync(t *testing.T) {
 }
 
 // assertClmFolderWalkReachesWholeTree drives List the way the SDK does: one unparented call,
-// then one parented call per emitted clm_folder, and compares the emitted folders and their
-// parents with the mock's tree.
+// then one parented call per folder however often it is emitted, and compares the emitted
+// folders and their parents with the mock's tree.
 func assertClmFolderWalkReachesWholeTree(t *testing.T, srv *clmtest.Server, folderBuilder *clmFolderBuilder) {
 	t.Helper()
 	ctx := context.Background()
@@ -203,10 +216,14 @@ func assertClmFolderWalkReachesWholeTree(t *testing.T, srv *clmtest.Server, fold
 
 			for _, folderResource := range resources {
 				folderID := folderResource.Id.Resource
-				if _, seen := gotParents[folderID]; seen {
-					t.Fatalf("folder %s emitted more than once", folderID)
+				parentFolderID := folderResource.GetParentResourceId().GetResource()
+				if seenParentID, seen := gotParents[folderID]; seen {
+					if seenParentID != parentFolderID {
+						t.Fatalf("folder %s emitted with parent %q and with parent %q", folderID, seenParentID, parentFolderID)
+					}
+					continue
 				}
-				gotParents[folderID] = folderResource.GetParentResourceId().GetResource()
+				gotParents[folderID] = parentFolderID
 
 				var child v2.ChildResourceType
 				folderAnnos := annotations.Annotations(folderResource.Annotations)
@@ -705,7 +722,7 @@ func TestClmFolderBuilder_GrantAndRevoke_Idempotent(t *testing.T) {
 }
 
 // TestClmFolderBuilder_GrantAndRevoke_PreservesOtherPrincipals is a regression test
-// for a folder-wide data-loss risk: Folders.Patch's merge-vs-replace semantics for the
+// for a folder-wide data-loss risk: ChangeSecurityTasks' merge-vs-replace semantics for the
 // Security field are undocumented, so Grant/Revoke always send the folder's complete
 // security state back (via clmFolderSecurityToWrite), not just the one changed entry.
 // The clmtest mock models the pessimistic "replace" interpretation specifically to

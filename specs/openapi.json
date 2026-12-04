@@ -1215,7 +1215,7 @@
           "CLM Folders"
         ],
         "summary": "Get a system folder",
-        "description": "Client.GetRootFolder and Client.FindSystemFolder. GetRootFolder sends systemFolder=root, the entry point for walking the folder tree, and fails the sync on a 404. FindSystemFolder sends home, other sources or salesforce and treats only ErrorCode 108 (Invalid System Folder), whatever the HTTP status, as an account without that system folder; any other 404 fails the sync, as CLM answers 404 both for a missing object and for one the caller can't see. The client always sends expand=ParentFolder; a system folder with a ParentFolder is reached by the walk from the root.",
+        "description": "Client.GetRootFolder and Client.FindSystemFolder. GetRootFolder sends systemFolder=root, the entry point for walking the folder tree, and fails the sync on a 404. FindSystemFolder sends home, other sources or salesforce and treats only a 404 with ErrorCode 108 (Invalid System Folder) as an account without that system folder; any other error fails the sync, as CLM answers 404 both for a missing object and for one the caller can't see. The client always sends expand=ParentFolder; the connector emits each system folder with that ParentFolder as its parent, the same parent the walk gives it.",
         "parameters": [
           {
             "$ref": "#/components/parameters/ClmAccountId"
@@ -1255,7 +1255,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The root folder.",
+            "description": "The requested system folder.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1309,7 +1309,7 @@
           "CLM Folders"
         ],
         "summary": "Get a folder with its explicit security",
-        "description": "Client.GetFolder and Client.GetFolderFresh (the latter bypasses the HTTP GET cache; used before every security write). The client always sends expand=Security, which adds the explicit, non-inherited Security entries to the response.",
+        "description": "Client.GetFolder and Client.GetFolderFresh (the latter bypasses the HTTP GET cache; used before every security write). The client always sends expand=Security, which adds the explicit, non-inherited Security entries to the response. GetFolder, used by the sync, re-wraps a 404 as PermissionDenied so the sync fails; GetFolderFresh keeps it as NotFound.",
         "parameters": [
           {
             "$ref": "#/components/parameters/ClmAccountId"
@@ -1397,7 +1397,7 @@
           "CLM Folders"
         ],
         "summary": "List the child folders of a folder",
-        "description": "Client.ListChildFolders. A 404 with ErrorCode 109 (Folder Not Found) is treated as the folder having been removed after its parent was listed and stays NotFound, which the SDK skips as a warning for that folder. Any other 404, ErrorCode 104 included, fails the sync (it is re-wrapped as PermissionDenied so the SDK does not treat it as a warning).",
+        "description": "Client.ListChildFolders. Any 404, ErrorCodes 104 and 109 included, fails the sync: it is re-wrapped as PermissionDenied so the SDK does not treat it as a warning and skip the folder's subtree.",
         "parameters": [
           {
             "$ref": "#/components/parameters/ClmAccountId"
@@ -2346,7 +2346,7 @@
         "name": "pageSortParams.limit",
         "in": "query",
         "required": false,
-        "description": "Items per page. The client sends the SDK page size, falling back to its default of 100. CLM documents a maximum of 100 (https://developers.docusign.com/docs/clm-api/clm101/object-api/).",
+        "description": "Items per page. The client sends the SDK page size, falling back to its default of 100. CLM documents a maximum of 100 (https://developers.docusign.com/docs/clm-api/clm101/object-api/); larger values are clamped to 100.",
         "schema": {
           "type": "integer",
           "minimum": 1,
