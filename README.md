@@ -4,7 +4,7 @@
 
 `baton-docusign` is a connector for DocuSign built using the [Baton SDK](https://github.com/conductorone/baton-sdk). It communicates with the DocuSign eSignature REST API v2.1 to sync users, groups, signing groups, and permission profiles. It also syncs DocuSign CLM (Contract Lifecycle Management) members, roles, groups, folders, folder security, permission sets, and workflow queues for accounts with a CLM subscription — see [CLM Support](#clm-support) below.
 
-Check out [Baton](https://github.com/conductorone/baton) to learn more about the project in general.
+Check out [Baton](https://github.com/conductorone/baton-sdk) to learn more about the project in general.
 
 ## Connector Capabilities
 
@@ -266,16 +266,13 @@ docker run --rm -v $(pwd):/out \
   -e BATON_REDIRECT_URI=YOUR_REDIRECT_URI \
   -e BATON_REFRESH_TOKEN=YOUR_REFRESH_TOKEN \
   public.ecr.aws/conductorone/baton-docusign:latest -f "/out/sync.c1z"
-
-docker run --rm -v $(pwd):/out \
-  ghcr.io/conductorone/baton:latest -f "/out/sync.c1z" resources
 ```
 
 ## source
 
 ```bash
 # Install baton and baton-docusign
-go install github.com/conductorone/baton/cmd/baton@main
+git clone --depth 1 https://github.com/ConductorOne/baton-sdk && (cd baton-sdk && go install ./cmd/baton)
 go install github.com/conductorone/baton-docusign/cmd/baton-docusign@main
 
 # First, obtain your refresh token
