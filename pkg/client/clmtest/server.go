@@ -27,10 +27,9 @@
 //
 //	GET   /oauth/userinfo                              — eSignature account discovery (ensureInitialized)
 //	GET   /api/v2/{accountId}/account                   — CLM account discovery (ensureClmInitialized)
-//	POST  /v2/{accountId}/foldersearchtasks             — SearchFolders (create task; resolves inline)
-//	GET   /v2/{accountId}/foldersearchtasks/{id}        — SearchFolders (poll a task — see PendingFolderSearchPolls)
-//	GET   /v2/{accountId}/foldersearchtasks/{id}/result — SearchFolders (continuation pages)
+//	GET   /v2/{accountId}/folders/type                  — GetRootFolder, FindSystemFolder
 //	GET   /v2/{accountId}/folders/{id}                  — GetFolder (supports ?expand=Security)
+//	GET   /v2/{accountId}/folders/{id}/folders           — ListChildFolders (paginated)
 //	POST  /v2/{accountId}/changesecuritytasks           — PatchFolderSecurity (create task; resolves inline)
 //	GET   /v2/{accountId}/changesecuritytasks/{id}      — PatchFolderSecurity (poll a task — see PendingChangeSecurityPolls)
 //	GET   /v2/{accountId}/groups                        — ListGroups
@@ -102,8 +101,9 @@ type Server struct {
 
 	mu sync.Mutex
 
-	folders     map[string]*client.ClmFolder
-	folderOrder []string
+	folders         map[string]*client.ClmFolder
+	folderChildren  map[string][]string // parent folderID -> child folderIDs, insertion order preserved
+	systemFolderIDs map[string]string   // system folder type -> folderID, e.g. "root" -> "folder-root"
 
 	groups       map[string]*client.ClmGroup
 	groupOrder   []string
@@ -126,22 +126,11 @@ type Server struct {
 
 	forcedListMembersStatus int // when non-zero, GET .../members fails with this HTTP status, for tests
 
+	forcedChildFoldersErrors map[string]forcedClmError // folderID -> forced GET .../folders/{id}/folders error, for tests
+
+	forcedSystemFolderErrors map[string]forcedClmError // system folder type -> forced GET .../folders/type error, for tests
+
 	lastPatchedMemberGroupHrefs map[string][]string // memberID -> the raw Href strings the last PATCH request body carried, for tests
-
-	nextFolderSearchTaskID int // incrementing counter for mock FolderSearchTasks task IDs
-
-	// pendingFolderSearchPolls, when > 0, makes the next SearchFolders task created via
-	// POST /foldersearchtasks come back "Processing" this many times before resolving to
-	// "Success" on poll — see SetPendingFolderSearchPolls. Decremented on each poll.
-	pendingFolderSearchPolls int
-
-	// omitFolderSearchResultHref, when true, leaves Result.Href empty on the next
-	// successful folder-search task response — see SetOmitFolderSearchResultHref.
-	omitFolderSearchResultHref bool
-
-	// folderSearchTaskHrefOverride, when non-empty, replaces the Href on the next folder
-	// search task response — see SetFolderSearchTaskHrefOverride.
-	folderSearchTaskHrefOverride string
 
 	nextChangeSecurityTaskID int // incrementing counter for mock ChangeSecurityTasks task IDs
 
@@ -150,6 +139,10 @@ type Server struct {
 	// resolving to "success" on poll — see SetPendingChangeSecurityPolls. Decremented on
 	// each poll.
 	pendingChangeSecurityPolls int
+
+	// changeSecurityTaskHrefOverride, when non-empty, replaces the Href on the next
+	// change-security task response — see SetChangeSecurityTaskHrefOverride.
+	changeSecurityTaskHrefOverride string
 }
 
 // ForceMemberWorkflowQueuesStatus makes GET .../members/{id}/workflowqueues fail with
@@ -170,39 +163,56 @@ func (s *Server) ForceListMembersStatus(status int) {
 	s.forcedListMembersStatus = status
 }
 
-// SetPendingFolderSearchPolls makes the next folder search task created by this server
-// require n polls of GET .../foldersearchtasks/{id} before resolving to "Success" —
-// exercises SearchFolders' awaitClmFolderSearchTask polling loop, which every live test
-// against a real CLM tenant resolved past on the first try (inline in the POST
-// response), leaving that branch otherwise untested.
-func (s *Server) SetPendingFolderSearchPolls(n int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.pendingFolderSearchPolls = n
+// forcedClmError is an HTTP status plus the CLM ErrorCode its error envelope carries.
+type forcedClmError struct {
+	status    int
+	errorCode int
 }
 
-// SetFolderSearchTaskHrefOverride makes the next folder search task response carry the
-// given Href instead of this server's own — used to pin the client's host-validation
+// ForceListChildFoldersError makes GET .../folders/{id}/folders fail for exactly this
+// folderID with the given HTTP status and CLM ErrorCode.
+func (s *Server) ForceListChildFoldersError(folderID string, status, errorCode int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.forcedChildFoldersErrors[folderID] = forcedClmError{status: status, errorCode: errorCode}
+}
+
+// ForceSystemFolderError makes GET .../folders/type fail for exactly this systemFolder type
+// with the given HTTP status and CLM ErrorCode.
+func (s *Server) ForceSystemFolderError(systemFolderType string, status int, errorCode int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.forcedSystemFolderErrors[systemFolderType] = forcedClmError{status: status, errorCode: errorCode}
+}
+
+// FolderParents maps every folder ID to its parent's ID, or "" for the root and any system
+// folder outside it — for asserting a folder walk reached the whole tree with the right parents.
+func (s *Server) FolderParents() map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	parents := make(map[string]string, len(s.folders))
+	for id, folder := range s.folders {
+		parents[id] = ""
+		if folder.ParentFolder != nil {
+			parents[id] = idFromHref(folder.ParentFolder.Href)
+		}
+	}
+	return parents
+}
+
+// SetChangeSecurityTaskHrefOverride makes the next change-security task response carry
+// the given Href instead of this server's own — used to pin the client's host-validation
 // guard (Client.validateClmURL) against a task Href pointing at an unexpected host.
-func (s *Server) SetFolderSearchTaskHrefOverride(href string) {
+func (s *Server) SetChangeSecurityTaskHrefOverride(href string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.folderSearchTaskHrefOverride = href
-}
-
-// SetOmitFolderSearchResultHref makes the next successful FolderSearchTasks response
-// leave Result.Href empty. Used to pin SearchFolders' guard against minting a
-// continuation token that would re-POST a new search (page-1 loop).
-func (s *Server) SetOmitFolderSearchResultHref(omit bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.omitFolderSearchResultHref = omit
+	s.changeSecurityTaskHrefOverride = href
 }
 
 // SetPendingChangeSecurityPolls makes the next change-security task created by this
 // server require n polls of GET .../changesecuritytasks/{id} before resolving to
-// "success" — exercises PatchFolderSecurity's awaitClmChangeSecurityTask polling loop,
-// unverified against a live tenant (see PatchFolderSecurity's doc in clm_client.go).
+// "success" — exercises PatchFolderSecurity's awaitClmChangeSecurityTask polling loop over
+// the documented waiting/processing Status values.
 func (s *Server) SetPendingChangeSecurityPolls(n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -427,6 +437,10 @@ func (s *Server) FolderSecurity(folderID string) client.ClmFolderSecurity {
 func newState() *Server {
 	return &Server{
 		folders:                          make(map[string]*client.ClmFolder),
+		folderChildren:                   make(map[string][]string),
+		systemFolderIDs:                  make(map[string]string),
+		forcedChildFoldersErrors:         make(map[string]forcedClmError),
+		forcedSystemFolderErrors:         make(map[string]forcedClmError),
 		groups:                           make(map[string]*client.ClmGroup),
 		groupMembers:                     make(map[string][]string),
 		members:                          make(map[string]*client.ClmMember),
@@ -445,10 +459,9 @@ func newMux(s *Server) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /oauth/userinfo", s.handleUserInfo)
 	mux.HandleFunc("GET /api/v2/{accountId}/account", s.requireAuth(s.handleClmAccountDiscovery))
-	mux.HandleFunc("POST /v2/{accountId}/foldersearchtasks", s.requireAuth(s.handleCreateFolderSearchTask))
-	mux.HandleFunc("GET /v2/{accountId}/foldersearchtasks/{id}", s.requireAuth(s.handlePollFolderSearchTask))
-	mux.HandleFunc("GET /v2/{accountId}/foldersearchtasks/{id}/result", s.requireAuth(s.handleFolderSearchTaskResult))
+	mux.HandleFunc("GET /v2/{accountId}/folders/type", s.requireAuth(s.handleGetSystemFolder))
 	mux.HandleFunc("GET /v2/{accountId}/folders/{id}", s.requireAuth(s.handleGetFolder))
+	mux.HandleFunc("GET /v2/{accountId}/folders/{id}/folders", s.requireAuth(s.handleListChildFolders))
 	mux.HandleFunc("POST /v2/{accountId}/changesecuritytasks", s.requireAuth(s.handleCreateChangeSecurityTask))
 	mux.HandleFunc("GET /v2/{accountId}/changesecuritytasks/{id}", s.requireAuth(s.handlePollChangeSecurityTask))
 	mux.HandleFunc("GET /v2/{accountId}/groups", s.requireAuth(s.handleListGroups))
@@ -511,13 +524,15 @@ func (s *Server) NewClientWithToken(token string) *client.Client {
 // server on addr (e.g. "localhost:8765") instead of an ephemeral in-process
 // httptest.Server — for manually pointing a real baton-docusign binary at it via
 // --clm-base-url to exercise the CLM sync/provisioning paths against an account that
-// has no CLM subscription of its own. Blocks until the server errors or is shut down.
+// has no CLM subscription of its own. Also seeds SeedFolderTree. Blocks until the server
+// errors or is shut down.
 func RunStandalone(addr string) error {
 	s := newState()
 	s.strictAuth = false
 	s.baseURL = "http://" + addr
 
 	seed(s)
+	s.SeedFolderTree()
 
 	srv := &http.Server{
 		Addr:              addr,
@@ -581,7 +596,7 @@ func (s *Server) handleClmAccountDiscovery(w http.ResponseWriter, _ *http.Reques
 }
 
 // pageSlice applies pageSortParams.offset/limit to an ordered ID slice and returns the
-// page's IDs plus the ClmPage metadata — shared by every List/Search handler.
+// page's IDs plus the ClmPage metadata — shared by every list handler.
 // Returns (page IDs, page metadata).
 func pageSlice(r *http.Request, ids []string) ([]string, client.ClmPage) {
 	offset, _ := strconv.Atoi(r.URL.Query().Get("pageSortParams.offset"))

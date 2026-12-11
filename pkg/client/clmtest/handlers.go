@@ -5,7 +5,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
+	"slices"
+	"strings"
 
 	"github.com/conductorone/baton-docusign/pkg/client"
 )
@@ -13,91 +14,6 @@ import (
 // idFromHref extracts the trailing path segment of a Href — see client.IDFromHref's doc.
 func idFromHref(href string) string {
 	return client.IDFromHref(href)
-}
-
-// folderSearchResults builds the flat, paginated ClmFolderPage for a folder search —
-// shared by the create/poll (wrapped in {Status, Href, Result}) and continuation
-// (bare) responses. Search results are summaries; Security only comes via ?expand on
-// Get, mirroring the real API.
-func (s *Server) folderSearchResults(r *http.Request) client.ClmFolderPage {
-	page, meta := pageSlice(r, s.folderOrder)
-	items := make([]client.ClmFolder, 0, len(page))
-	for _, id := range page {
-		f := *s.folders[id]
-		f.Security = client.ClmFolderSecurity{}
-		items = append(items, f)
-	}
-	return client.ClmFolderPage{ClmPage: meta, Items: items}
-}
-
-// Doc URL: https://developers.docusign.com/docs/clm-api/reference/tasks/foldersearchtasks/
-// (Post). Real CLM requires a recognized search parameter in the body (confirmed live:
-// {"Title": ""} matches every folder) — this mock doesn't replicate that validation,
-// since every real client call already sends the confirmed-working body.
-func (s *Server) handleCreateFolderSearchTask(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	s.nextFolderSearchTaskID++
-	taskID := strconv.Itoa(s.nextFolderSearchTaskID)
-	taskHref := fmt.Sprintf("%s/v2/%s/foldersearchtasks/%s", s.baseURL, AccountID, taskID)
-	if s.folderSearchTaskHrefOverride != "" {
-		taskHref = s.folderSearchTaskHrefOverride
-	}
-
-	status := "Success"
-	if s.pendingFolderSearchPolls > 0 {
-		status = "Processing"
-	}
-	resp := client.ClmFolderSearchTaskResponse{Status: status, Href: taskHref}
-	if status == "Success" {
-		result := s.folderSearchResults(r)
-		if s.omitFolderSearchResultHref {
-			// Leave Href empty and force a "more pages remain" shape so SearchFolders'
-			// empty-Href continuation guard is reachable, regardless of what page size the
-			// caller requested.
-			if len(result.Items) > 1 {
-				result.Items = result.Items[:1]
-			}
-			result.Limit = 1
-			result.Total = len(s.folderOrder)
-			result.Next = "more"
-			result.Offset = 0
-		} else {
-			result.Href = taskHref + "/result"
-		}
-		resp.Result = &result
-	}
-	writeJSON(w, resp)
-}
-
-// Doc URL: https://developers.docusign.com/docs/clm-api/reference/tasks/foldersearchtasks/get/
-func (s *Server) handlePollFolderSearchTask(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	taskID := r.PathValue("id")
-	taskHref := fmt.Sprintf("%s/v2/%s/foldersearchtasks/%s", s.baseURL, AccountID, taskID)
-
-	if s.pendingFolderSearchPolls > 0 {
-		s.pendingFolderSearchPolls--
-		writeJSON(w, client.ClmFolderSearchTaskResponse{Status: "Processing", Href: taskHref})
-		return
-	}
-
-	result := s.folderSearchResults(r)
-	if !s.omitFolderSearchResultHref {
-		result.Href = taskHref + "/result"
-	}
-	writeJSON(w, client.ClmFolderSearchTaskResponse{Status: "Success", Href: taskHref, Result: &result})
-}
-
-// Doc URL: https://developers.docusign.com/docs/clm-api/reference/tasks/foldersearchtasks/getsearchresult/
-func (s *Server) handleFolderSearchTaskResult(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	writeJSON(w, s.folderSearchResults(r))
 }
 
 // Doc URL: https://developers.docusign.com/docs/clm-api/reference/objects/folders/get/
@@ -119,19 +35,62 @@ func (s *Server) handleGetFolder(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, out)
 }
 
-// Doc URL: https://developers.docusign.com/docs/clm-api/reference/objects/folders/patch/
-//
-// Replaces the folder's entire Security list with whatever body.Security contains,
-// rather than merging/upserting into the existing list. The real API's merge-vs-
-// replace semantics here are genuinely undocumented either way, so this picks the
-// stricter of the two equally-plausible interpretations deliberately: the connector
-// (clm_folders.go's Grant/Revoke) always sends the complete list back, specifically
-// because it's safe under replace semantics too. Modeling this endpoint as a merge
-// would hide a regression to sending just the one changed entry — replace surfaces it
-// immediately as other principals' entries disappearing.
+// Doc URL: https://developers.docusign.com/docs/clm-api/reference/objects/folders/getbysystemtype/
+// Resolves the type through systemFolderIDs; an unknown type is a 404 with ErrorCode 108.
+func (s *Server) handleGetSystemFolder(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	systemFolderType := r.URL.Query().Get("systemFolder")
+	if forced, ok := s.forcedSystemFolderErrors[systemFolderType]; ok {
+		writeClmError(w, forced.status, forced.errorCode, "forced system folder error")
+		return
+	}
+
+	folderID, ok := s.systemFolderIDs[systemFolderType]
+	systemFolder, found := s.folders[folderID]
+	if !ok || !found {
+		writeClmError(w, http.StatusNotFound, 108, "Invalid System Folder")
+		return
+	}
+
+	out := *systemFolder
+	out.Security = client.ClmFolderSecurity{}
+	if !slices.Contains(strings.Split(r.URL.Query().Get("expand"), ","), "ParentFolder") {
+		out.ParentFolder = nil
+	}
+	writeJSON(w, out)
+}
+
+// Doc URL: https://developers.docusign.com/docs/clm-api/reference/objects/folders/getchildfolders/
+func (s *Server) handleListChildFolders(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	id := r.PathValue("id")
+	if forced, ok := s.forcedChildFoldersErrors[id]; ok {
+		writeClmError(w, forced.status, forced.errorCode, "forced child folders error")
+		return
+	}
+	if _, ok := s.folders[id]; !ok {
+		writeNotFound(w)
+		return
+	}
+
+	page, meta := pageSlice(r, s.folderChildren[id])
+	items := make([]*client.ClmFolder, 0, len(page))
+	for _, childID := range page {
+		child := *s.folders[childID]
+		child.Security = client.ClmFolderSecurity{}
+		items = append(items, &child)
+	}
+	writeJSON(w, client.ClmFolderPage{ClmPage: meta, Items: items})
+}
+
 // Doc URL: https://developers.docusign.com/docs/clm-api/reference/tasks/changesecuritytasks/post/
-// Simulates PatchFolderSecurity's real endpoint (ChangeSecurityTasks), not the generic
-// Folders Patch this replaced — see clm_client.go's PatchFolderSecurity doc for why.
+// Simulates PatchFolderSecurity's endpoint (ChangeSecurityTasks), not the generic Folders
+// PATCH, which ignores a Security payload. CLM doesn't document merge vs replace, so the mock
+// replaces the whole Security list: a Grant/Revoke that sends only one entry drops the others.
 func (s *Server) handleCreateChangeSecurityTask(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -192,6 +151,9 @@ func (s *Server) handleCreateChangeSecurityTask(w http.ResponseWriter, r *http.R
 
 	s.nextChangeSecurityTaskID++
 	taskHref := fmt.Sprintf("%s/v2/%s/changesecuritytasks/%d", s.baseURL, AccountID, s.nextChangeSecurityTaskID)
+	if s.changeSecurityTaskHrefOverride != "" {
+		taskHref = s.changeSecurityTaskHrefOverride
+	}
 	status := client.ClmChangeSecurityStatusSuccess
 	if s.pendingChangeSecurityPolls > 0 {
 		status = client.ClmChangeSecurityStatusWaiting

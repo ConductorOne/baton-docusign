@@ -2,35 +2,24 @@
 //
 // CLM is a separate DocuSign product from eSignature, on a different host, with its
 // own OAuth scopes ("spring_read"/"spring_write", see oauth.go) and a different Object
-// API surface. Endpoints below are derived from DocuSign's CLM API reference (method
-// tables and request/response schemas). Validate against cmd/test-server during
-// development. Live-tested end-to-end against a real CLM tenant (demo/UAT
-// environment): Groups/Members/PermissionSets/Roles all synced correctly with their
-// entitlements and grants, once the authorizing user had admin rights in that
-// environment — an earlier 401 "Access Denied" on every data call (discovery
-// succeeded) turned out to be exactly that, not a scope, licensing, or demo-vs-
-// production issue as initially suspected. Folders required a separate fix — see
-// SearchFolders' doc for the confirmed request/response shape.
+// API surface. Endpoints below follow DocuSign's CLM API reference; cmd/test-server mocks
+// them. On the live tenant tested, a 401 "Access Denied" on every data call while account
+// discovery succeeded was caused by the authorizing user lacking CLM admin rights.
 //
 // # API Endpoints Used
 //
 // Folders:
-//   - POST /v2/{accountId}/foldersearchtasks - Search for folders (async Task API — see
-//     SearchFolders' doc). Prefer this over the also-documented Folders:Search
-//     (POST /v2/{accountId}/folders/search), which returns 405 live.
+//   - GET  /v2/{accountId}/folders/type?systemFolder=root - Get the root folder
+//     (GetRootFolder), the entry point for walking the folder tree. The same endpoint with the
+//     home, other sources and salesforce types finds those system folders (FindSystemFolder).
+//   - GET  /v2/{accountId}/folders/{id}/folders - List a folder's child folders (ListChildFolders).
 //   - GET  /v2/{accountId}/folders/{id}?expand=Security - Get a folder with its explicit security entries.
-//     Security is three separate collections by principal type (Groups/Roles/Users), confirmed via
-//     DocuSign's own Folders.Patch reference page - see ClmFolderSecurity's doc in clm_models.go.
+//     Security is three separate collections by principal type (Groups/Roles/Users) - see
+//     ClmFolderSecurity's doc in clm_models.go.
 //   - POST /v2/{accountId}/changesecuritytasks - Update folder security (grant: set an AccessType on
 //     the relevant Groups/Roles/Users entry; revoke: set that entry's AccessType to "NoAccess") — see
-//     PatchFolderSecurity's doc. NOT the generic Folders Patch: that endpoint accepts a Security field
-//     in its documented schema but silently ignores it live (confirmed: 200 OK, no error, but a fresh
-//     GET shows no change, while a trivial PATCH of another field on the same folder did apply). CLM's
-//     own error code list names a distinct "136 - Missing Change Security Task", and the CLM API
-//     Reference confirms ChangeSecurityTasks as its own Task API resource for this. This rewrite
-//     matches ChangeSecurityTasks' documented request/response schema but is NOT independently
-//     verified live — per explicit instruction, this project is done live-testing against the
-//     customer's tenant.
+//     PatchFolderSecurity's doc. Not the generic Folders PATCH, which accepts a Security field but
+//     silently ignores it.
 //
 // Groups:
 //   - GET /v2/{accountId}/groups - List CLM groups (GetAllGroups)
@@ -63,8 +52,7 @@
 // response and /oauth/userinfo: neither of those was confirmed to carry the CLM base
 // URL (the token response's documented fields are access_token/token_type/
 // refresh_token/expires_in/scope; /oauth/userinfo's are sub/name/accounts[] with no
-// CLM-specific field), and an earlier version of this code incorrectly read it from
-// the token's Extra data as a result.
+// CLM-specific field).
 //
 // This endpoint's exact response schema was not available when this was written —
 // only the endpoint, its auth requirement, and its stated purpose ("account related
@@ -120,17 +108,13 @@ var clmBaseURLCandidateFields = []string{
 
 // CLM API endpoint constants.
 const (
-	// clmCreateFolderSearchTask creates a CLM FolderSearchTasks task — see
-	// SearchFolders' doc. The CLM API Reference also documents a synchronous
-	// Folders:Search at POST /v2/{accountId}/folders/search, but against a real
-	// tenant that path returns 405 Method Not Allowed, so this connector uses the
-	// documented async FolderSearchTasks resource instead.
-	clmCreateFolderSearchTask = "/v2/%s/foldersearchtasks"
 	// clmCreateChangeSecurityTask creates a CLM ChangeSecurityTasks task — see
-	// PatchFolderSecurity's doc. The generic Folders Patch this replaced silently
-	// ignores a Security payload (confirmed live: 200 OK, but no effect).
+	// PatchFolderSecurity's doc. The generic Folders PATCH ignores a Security payload
+	// (200, no effect).
 	clmCreateChangeSecurityTask = "/v2/%s/changesecuritytasks"
 	clmGetFolder                = "/v2/%s/folders/%s"
+	clmGetSystemFolder          = "/v2/%s/folders/type"
+	clmGetChildFolders          = "/v2/%s/folders/%s/folders"
 	clmGetGroups                = "/v2/%s/groups"
 	clmGetGroupMembers          = "/v2/%s/groups/%s/groupmembers"
 	clmGetMembers               = "/v2/%s/members"
@@ -169,7 +153,7 @@ func (c *Client) ensureClmInitialized(ctx context.Context) error {
 
 	token, err := c.tokenSource.Token()
 	if err != nil {
-		return fmt.Errorf("baton-docusign: failed to get token for CLM base URL resolution: %w", err)
+		return fmt.Errorf("failed to get token for CLM base URL resolution: %w", err)
 	}
 
 	discoveryHost := clmAccountDiscoveryHostProd
@@ -184,11 +168,11 @@ func (c *Client) ensureClmInitialized(ctx context.Context) error {
 	}
 	discoveryURLStr, err := url.JoinPath(discoveryHost, "api", "v2", c.accountId, "account")
 	if err != nil {
-		return fmt.Errorf("baton-docusign: invalid CLM account discovery URL: %w", err)
+		return fmt.Errorf("invalid CLM account discovery URL: %w", err)
 	}
 	discoveryURL, err := url.Parse(discoveryURLStr)
 	if err != nil {
-		return fmt.Errorf("baton-docusign: invalid CLM account discovery URL: %w", err)
+		return fmt.Errorf("invalid CLM account discovery URL: %w", err)
 	}
 
 	request, err := c.wrapper.NewRequest(ctx, http.MethodGet, discoveryURL,
@@ -196,12 +180,12 @@ func (c *Client) ensureClmInitialized(ctx context.Context) error {
 		uhttp.WithBearerToken(token.AccessToken),
 	)
 	if err != nil {
-		return fmt.Errorf("baton-docusign: failed to build CLM account discovery request: %w", err)
+		return fmt.Errorf("failed to build CLM account discovery request: %w", err)
 	}
 
 	var raw map[string]json.RawMessage
 	if _, _, err := doRequestCommon(c.wrapper, request, &raw, &ClmErrorResponse{}); err != nil {
-		return fmt.Errorf("baton-docusign: failed to discover the CLM API base URL: %w", err)
+		return fmt.Errorf("failed to discover the CLM API base URL: %w", err)
 	}
 
 	baseURL, ok := clmExtractBaseURLField(raw)
@@ -210,7 +194,7 @@ func (c *Client) ensureClmInitialized(ctx context.Context) error {
 		for k := range raw {
 			keys = append(keys, k)
 		}
-		return status.Errorf(codes.FailedPrecondition, "baton-docusign: CLM account discovery response at %s did not contain a recognized "+
+		return status.Errorf(codes.FailedPrecondition, "CLM account discovery response at %s did not contain a recognized "+
 			"base-URL field (checked %v); response contained these fields instead: %v", discoveryURL, clmBaseURLCandidateFields, keys)
 	}
 
@@ -293,7 +277,7 @@ func (c *Client) prepareClmPagedRequest(endpoint string, options PageOptions, ex
 
 	baseURL, err := url.Parse(clmBaseURI)
 	if err != nil {
-		return nil, clmRequestedPage{}, fmt.Errorf("baton-docusign: invalid CLM base URL: %w", err)
+		return nil, clmRequestedPage{}, fmt.Errorf("invalid CLM base URL: %w", err)
 	}
 
 	formatted := fmt.Sprintf(endpoint, clmPathParams(append([]any{accountId}, extra...)...)...)
@@ -310,18 +294,17 @@ func (c *Client) prepareClmPagedRequest(endpoint string, options PageOptions, ex
 var clmKnownDomains = []string{"docusign.net", "springcm.com"}
 
 // validateClmURL rejects a URL that isn't a plausible CLM host — a guard for the Task
-// API polling/continuation URLs (task Href, SearchFolders' ResultHref) that come from a
-// response body or a round-tripped page token rather than being built from clmBaseURI
-// like every other CLM request. doClmRequest attaches this connector's bearer token to
-// whatever URL it's given, with no host check of its own, so a malformed or tampered
-// href here would otherwise send that token to an arbitrary host.
+// API polling URLs (task Href) that come from a response body rather than being built
+// from clmBaseURI like every other CLM request. doClmRequest attaches this connector's
+// bearer token to whatever URL it's given, with no host check of its own, so a malformed
+// or tampered href here would otherwise send that token to an arbitrary host.
 //
 // Deliberately not an exact match against the discovered base host: clmPreferredHref's
 // doc (pkg/connector/helper.go) notes CLM's Href host isn't guaranteed to match the
 // discovered base URL, and this package's own confirmed base-URL-resolution flow proves
 // it — the Object API base and the account-discovery host are already two different
 // domains. An exact-host check would risk hard-failing every genuine Task API call (and
-// so the whole clm_folder sync) the first time CLM legitimately serves one from a
+// so folder security provisioning) the first time CLM legitimately serves one from a
 // sibling host. source names the caller/field for the error message.
 func (c *Client) validateClmURL(u *url.URL, source string) error {
 	c.mutex.RLock()
@@ -329,10 +312,10 @@ func (c *Client) validateClmURL(u *url.URL, source string) error {
 	c.mutex.RUnlock()
 	base, err := url.Parse(clmBaseURI)
 	if err != nil {
-		return fmt.Errorf("baton-docusign: invalid CLM base URL: %w", err)
+		return fmt.Errorf("invalid CLM base URL: %w", err)
 	}
 	if !strings.EqualFold(u.Scheme, base.Scheme) {
-		return fmt.Errorf("baton-docusign: refusing to send CLM credentials to %s %q — expected scheme %q", source, u.String(), base.Scheme)
+		return fmt.Errorf("refusing to send CLM credentials to %s %q — expected scheme %q", source, u.String(), base.Scheme)
 	}
 	// Exact match compares the full authority (host+port): a --base-url/mock target like
 	// http://127.0.0.1:5000 has no domain of its own to fall back on, so a same-host,
@@ -347,7 +330,7 @@ func (c *Client) validateClmURL(u *url.URL, source string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("baton-docusign: refusing to send CLM credentials to %s %q — host %q is not a recognized CLM host", source, u.String(), host)
+	return fmt.Errorf("refusing to send CLM credentials to %s %q — host %q is not a recognized CLM host", source, u.String(), host)
 }
 
 // doClmRequest executes an HTTP request against the CLM API and decodes the response.
@@ -383,190 +366,25 @@ func (c *Client) doClmRequest(ctx context.Context, method string, reqURL *url.UR
 	return anno, err
 }
 
-// clmMaxTaskPolls bounds how many times a CLM Task API poll loop (SearchFolders,
-// PatchFolderSecurity) retries a not-yet-resolved task before giving up. Against a live
-// CLM tenant, FolderSearchTasks always resolved inline (Status "Success" already in the
-// POST response), so both polling branches are implemented per the Task API's
-// documented contract but unverified live; the cap exists so a task that genuinely
-// never resolves fails loudly instead of hanging.
+// clmMaxTaskPolls bounds how many times PatchFolderSecurity's poll loop retries a
+// not-yet-resolved ChangeSecurityTasks task before giving up, so a task that never
+// resolves fails loudly instead of hanging.
 const clmMaxTaskPolls = 30
 
-// ClmFolderSearchTaskPollInterval is how long SearchFolders waits between polls of a
-// "Processing" FolderSearchTasks task. Exported, like DefaultPageSize, so tests can
-// override it — a real poll cadence would make a test exercising this branch
-// needlessly slow.
-var ClmFolderSearchTaskPollInterval = 2 * time.Second
-
-// SearchFolders discovers folders via CLM's FolderSearchTasks (CLM API Reference →
-// Tasks → FolderSearchTasks). Unlike Groups/Members/PermissionSets there is no
-// flat list-all for folders. The Reference also documents Folders:Search
-// (POST /v2/{accountId}/folders/search); this connector follows FolderSearchTasks
-// because that sync path returns 405 live (see bullets below). A POST creates a
-// search task, which either resolves inline or must be polled via its own Href
-// until Status leaves "Processing", after which the paginated folder list is read
-// from the task's Result. (FolderSearchTasks' Status field is an unenumerated
-// string in the schema — live returns Title-Case "Success"/"Processing", distinct
-// from ChangeSecurityTasks' documented lowercase success/waiting/failure/processing.)
-//
-// Confirmed live against a real CLM tenant:
-//   - POST /v2/{accountId}/folders/search (Folders:Search in the Reference — this
-//     function's original implementation) returns 405 Method Not Allowed, so the
-//     documented sync search is not usable on the tenants we hit.
-//   - POST /v2/{accountId}/foldersearchtasks requires a recognized search parameter in
-//     the body — an empty body, or {"Name": ...} (the field ClmFolder's own JSON tag
-//     uses), is rejected with CLM ErrorCode 1024 "no valid search parameter" against
-//     every property name tried except "Title". {"Title": ""} is accepted and matches
-//     every folder (Title is a substring match, so empty matches everything) —
-//     confirmed against a real account with 100 folders. Title is a documented
-//     FolderSearchTask request field in the Reference.
-//   - The task resolved inline (Status "Success" already in the POST response, Result
-//     already populated) on every live test; the "Processing" polling branch below is
-//     unverified live.
-//   - Continuation pages don't re-POST a new search: they GET the task's own Result
-//     href (offset/limit appended) directly, confirmed live to return the same flat,
-//     paginated shape as every other CLM list endpoint.
-func (c *Client) SearchFolders(ctx context.Context, options PageOptions) ([]ClmFolder, string, annotations.Annotations, error) {
-	if err := c.ensureClmReady(ctx); err != nil {
-		return nil, "", nil, err
-	}
-
-	if options.PageToken != "" {
-		decoded, err := decodeClmPageToken(options.PageToken)
-		if err != nil {
-			return nil, "", nil, fmt.Errorf("baton-docusign: invalid CLM page token: %w", err)
-		}
-		if decoded.ResultHref == "" {
-			// A SearchFolders continuation token without ResultHref would fall through
-			// to POST a brand-new search task (page 1 again) — an unbounded loop when
-			// more pages remain. Fail loud instead.
-			return nil, "", nil, fmt.Errorf("baton-docusign: CLM folder search page token missing ResultHref")
-		}
-		return c.getClmFolderSearchResultPage(ctx, decoded.ResultHref, options)
-	}
-
-	createURL, err := c.buildClmClientURL(clmCreateFolderSearchTask)
-	if err != nil {
-		return nil, "", nil, err
-	}
-	// Page-1 unconfirmed live: FolderSearchTasks' create response embeds a page of
-	// results inline (see this func's doc), and every other paged CLM request controls
-	// its page size via pageSortParams.limit on the request URL — applying the same
-	// convention here on the POST, rather than leaving page 1 to whatever CLM's default
-	// happens to be, since options.PageSize should govern the first page like it does
-	// every continuation page (getClmFolderSearchResultPage).
-	createURL, requestedPage, err := appendClmPageQuery(createURL, options)
-	if err != nil {
-		return nil, "", nil, err
-	}
-
-	var task ClmFolderSearchTaskResponse
-	anno, err := c.doClmRequest(ctx, http.MethodPost, createURL, map[string]string{"Title": ""}, &task)
-	if err != nil {
-		return nil, "", nil, fmt.Errorf("baton-docusign: failed to create CLM folder search task: %w", err)
-	}
-
-	task, err = c.awaitClmFolderSearchTask(ctx, task)
-	if err != nil {
-		return nil, "", anno, err
-	}
-	if task.Result == nil {
-		return nil, "", anno, fmt.Errorf("baton-docusign: CLM folder search task %s succeeded with no Result", task.Href)
-	}
-	// Prefer the smaller of the requested and echoed page sizes: applying
-	// pageSortParams.limit to the create POST is unconfirmed live (see this func's
-	// doc), so either direction of mismatch is possible. An echoed Limit smaller than
-	// requested (CLM ignored the param, served its own default) would make a
-	// genuinely full page look short if left at the requested size; an echoed Limit
-	// larger than requested (e.g. CLM's max page size rather than what it actually
-	// applied) would make a genuinely full page look short the other way if trusted
-	// outright. Taking the minimum is safe either way — worst case it costs one extra
-	// empty-page request, never lost data.
-	if task.Result.Limit > 0 && task.Result.Limit < requestedPage.PageSize {
-		requestedPage.PageSize = task.Result.Limit
-	}
-
-	nextToken, err := getClmNextToken(requestedPage, len(task.Result.Items), task.Result.Next != "", task.Result.Total, task.Result.Href)
-	if err != nil {
-		return nil, "", anno, err
-	}
-	// getClmNextToken will happily mint a token with ResultHref:"" when Href is empty.
-	// The next SearchFolders call would then re-POST (Requests reset to 0) and loop on
-	// page 1 forever — maxClmListPages never fires. Refuse to emit that token.
-	if nextToken != "" && task.Result.Href == "" {
-		return nil, "", anno, fmt.Errorf("baton-docusign: CLM folder search task %s Result has no Href; cannot continue pagination", task.Href)
-	}
-	return task.Result.Items, nextToken, anno, nil
-}
-
-// getClmFolderSearchResultPage fetches one continuation page of an already-completed
-// CLM folder search — see SearchFolders' doc for why this reads from a server-issued
-// Result href instead of re-POSTing a new search task.
-func (c *Client) getClmFolderSearchResultPage(ctx context.Context, resultHref string, options PageOptions) ([]ClmFolder, string, annotations.Annotations, error) {
-	base, err := url.Parse(resultHref)
-	if err != nil {
-		return nil, "", nil, fmt.Errorf("baton-docusign: invalid CLM folder search result href %q: %w", resultHref, err)
-	}
-	if err := c.validateClmURL(base, "folder search result href"); err != nil {
-		return nil, "", nil, err
-	}
-	pageURL, requestedPage, err := appendClmPageQuery(base, options)
-	if err != nil {
-		return nil, "", nil, err
-	}
-
-	var page ClmFolderPage
-	anno, err := c.doClmRequest(ctx, http.MethodGet, pageURL, nil, &page)
-	if err != nil {
-		return nil, "", nil, fmt.Errorf("baton-docusign: failed to read CLM folder search results: %w", err)
-	}
-
-	nextToken, err := getClmNextToken(requestedPage, len(page.Items), page.Next != "", page.Total, resultHref)
-	if err != nil {
-		return nil, "", anno, err
-	}
-	return page.Items, nextToken, anno, nil
-}
-
-// awaitClmFolderSearchTask polls a CLM FolderSearchTasks task until it leaves
-// "Processing", per the CLM Task API's documented contract (GET the task's own Href;
-// Status becomes "Success" or "Failure") — see SearchFolders' doc for why this branch
-// is unverified against a live tenant.
-func (c *Client) awaitClmFolderSearchTask(ctx context.Context, task ClmFolderSearchTaskResponse) (ClmFolderSearchTaskResponse, error) {
-	for attempt := 0; task.Status == "Processing"; attempt++ {
-		if attempt >= clmMaxTaskPolls {
-			return task, fmt.Errorf("baton-docusign: CLM folder search task %s did not finish after %d polls", task.Href, clmMaxTaskPolls)
-		}
-		select {
-		case <-ctx.Done():
-			return task, ctx.Err()
-		case <-time.After(ClmFolderSearchTaskPollInterval):
-		}
-
-		pollURL, err := url.Parse(task.Href)
-		if err != nil {
-			return task, fmt.Errorf("baton-docusign: invalid CLM folder search task href %q: %w", task.Href, err)
-		}
-		if err := c.validateClmURL(pollURL, "folder search task href"); err != nil {
-			return task, err
-		}
-		// WithNoCache: repeated GETs to the same task URL must observe its latest
-		// Status, not a memoized first response — see GetFolder's noCache param for the
-		// same uhttp GET-cache staleness concern.
-		if _, err := c.doClmRequest(ctx, http.MethodGet, pollURL, nil, &task, uhttp.WithNoCache()); err != nil {
-			return task, fmt.Errorf("baton-docusign: failed to poll CLM folder search task %s: %w", task.Href, err)
-		}
-	}
-	if task.Status == "Failure" {
-		return task, fmt.Errorf("baton-docusign: CLM folder search task %s failed", task.Href)
-	}
-	return task, nil
-}
+// ClmChangeSecurityTaskPollInterval is how long PatchFolderSecurity waits between polls of
+// a "waiting"/"processing" ChangeSecurityTasks task. Exported so tests can shorten it.
+var ClmChangeSecurityTaskPollInterval = 2 * time.Second
 
 // GetFolder fetches a single folder, optionally expanding Security to get its explicit
 // (non-inherited) folder security entries. The response may be served from the shared
-// HTTP GET cache.
+// HTTP GET cache. A 404 fails the sync, because CLM answers 404 both for a missing object
+// and for one the caller can't see.
 func (c *Client) GetFolder(ctx context.Context, folderID string, expand ...string) (*ClmFolder, annotations.Annotations, error) {
-	return c.getFolder(ctx, folderID, false, expand...)
+	folder, anno, err := c.getFolder(ctx, folderID, false, expand...)
+	if err != nil {
+		return nil, anno, clmNotFoundAsPermissionDenied(err, "CLM folder returned not found")
+	}
+	return folder, anno, nil
 }
 
 // GetFolderFresh is identical to GetFolder but bypasses the shared HTTP GET cache. Use
@@ -599,10 +417,109 @@ func (c *Client) getFolder(ctx context.Context, folderID string, noCache bool, e
 	var folder ClmFolder
 	anno, err := c.doClmRequest(ctx, http.MethodGet, folderURL, nil, &folder, extraOpts...)
 	if err != nil {
-		return nil, nil, fmt.Errorf("baton-docusign: failed to get CLM folder %s: %w", folderID, err)
+		return nil, nil, fmt.Errorf("failed to get CLM folder %s: %w", folderID, err)
 	}
 
 	return &folder, anno, nil
+}
+
+// systemFolderURL builds the GET .../folders/type URL for a CLM system folder type.
+func (c *Client) systemFolderURL(ctx context.Context, systemFolderType string) (*url.URL, error) {
+	if err := c.ensureClmReady(ctx); err != nil {
+		return nil, err
+	}
+
+	folderURL, err := c.buildClmClientURL(clmGetSystemFolder)
+	if err != nil {
+		return nil, err
+	}
+	ApplyQueryParam(folderURL, "systemFolder", systemFolderType)
+	ApplyQueryParam(folderURL, "expand", "ParentFolder")
+	return folderURL, nil
+}
+
+// clmNotFoundAsPermissionDenied makes a 404 fail the sync instead of ending as the SDK's
+// NotFound warning.
+func clmNotFoundAsPermissionDenied(err error, message string) error {
+	if status.Code(err) == codes.NotFound {
+		return uhttp.WrapErrors(codes.PermissionDenied, message, err)
+	}
+	return err
+}
+
+// GetRootFolder fetches the account's root folder, the entry point for walking the folder
+// tree with ListChildFolders. Doc URL:
+// https://developers.docusign.com/docs/clm-api/reference/objects/folders/getbysystemtype/
+func (c *Client) GetRootFolder(ctx context.Context) (*ClmFolder, annotations.Annotations, error) {
+	folderURL, err := c.systemFolderURL(ctx, "root")
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var folder ClmFolder
+	anno, err := c.doClmRequest(ctx, http.MethodGet, folderURL, nil, &folder)
+	if err != nil {
+		err = clmNotFoundAsPermissionDenied(err, "CLM root folder returned not found")
+		return nil, nil, fmt.Errorf("failed to get CLM root folder: %w", err)
+	}
+
+	return &folder, anno, nil
+}
+
+// FindSystemFolder fetches a system folder by type, with its ParentFolder. It returns a nil
+// folder only on a 404 with CLM ErrorCode 108 (Invalid System Folder); any other error, a 404
+// with another code included, fails the sync: CLM answers 404 both for a missing object and for
+// one the caller can't see. Doc URL:
+// https://developers.docusign.com/docs/clm-api/reference/objects/folders/getbysystemtype/
+func (c *Client) FindSystemFolder(ctx context.Context, systemFolderType string) (*ClmFolder, annotations.Annotations, error) {
+	folderURL, err := c.systemFolderURL(ctx, systemFolderType)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var folder ClmFolder
+	anno, err := c.doClmRequest(ctx, http.MethodGet, folderURL, nil, &folder)
+	if err != nil {
+		if status.Code(err) == codes.NotFound && hasClmErrorCode(err, clmErrorCodeInvalidSystemFolder) {
+			return nil, anno, nil
+		}
+		err = clmNotFoundAsPermissionDenied(err, "CLM system folder returned not found")
+		return nil, nil, fmt.Errorf("failed to get CLM %q system folder: %w", systemFolderType, err)
+	}
+
+	return &folder, anno, nil
+}
+
+// ListChildFolders lists the direct child folders of a CLM folder. Doc URL:
+// https://developers.docusign.com/docs/clm-api/reference/objects/folders/getchildfolders/
+//
+// A 404 fails the sync, because CLM answers 404 both for a missing object and for one the
+// caller can't see.
+//
+// Pagination: offset/limit, see package doc.
+// CLM caps a collection page at 100 items.
+func (c *Client) ListChildFolders(ctx context.Context, folderID string, options PageOptions) ([]*ClmFolder, string, annotations.Annotations, error) {
+	if err := c.ensureClmReady(ctx); err != nil {
+		return nil, "", nil, err
+	}
+
+	foldersURL, requestedPage, err := c.prepareClmPagedRequest(clmGetChildFolders, options, folderID)
+	if err != nil {
+		return nil, "", nil, err
+	}
+
+	var page ClmFolderPage
+	anno, err := c.doClmRequest(ctx, http.MethodGet, foldersURL, nil, &page, uhttp.WithNoCache())
+	if err != nil {
+		err = clmNotFoundAsPermissionDenied(err, "CLM child folders list returned not found")
+		return nil, "", nil, fmt.Errorf("failed to list child folders of CLM folder %s: %w", folderID, err)
+	}
+
+	nextToken, err := getClmNextToken(requestedPage, len(page.Items), page.Next != "", page.Total)
+	if err != nil {
+		return nil, "", anno, fmt.Errorf("failed to list child folders of CLM folder %s: %w", folderID, err)
+	}
+	return page.Items, nextToken, anno, nil
 }
 
 // PatchFolderSecurity grants or revokes folder security. write must be the folder's
@@ -615,32 +532,12 @@ func (c *Client) getFolder(ctx context.Context, folderID string, noCache bool, e
 // would wipe every other principal's access to the folder if the real API replaces
 // rather than merges.
 //
-// Sets a folder's security via CLM's ChangeSecurityTasks — a dedicated async Task API
-// endpoint, NOT the generic Folders Patch this function used to call. Confirmed live
-// that the generic PATCH /v2/{accountId}/folders/{id} silently ignores a Security
-// payload entirely (200 OK, no error, but a fresh GET shows no change — a trivial PATCH
-// of another field on the same folder DID apply and bump UpdatedDate, isolating the
-// failure to Security specifically); CLM's own error code list separately names
-// "136 - Missing Change Security Task", and the CLM API Reference confirms a distinct
-// ChangeSecurityTasks resource ("Post: Set the security on a folder") exists for
-// exactly this. See clm_client.go's package doc "Folders" section for the live
-// evidence that led here.
+// Sets a folder's security via CLM's ChangeSecurityTasks async Task API; the generic
+// PATCH /v2/{accountId}/folders/{id} returns 200 but silently ignores a Security payload.
 //
-// The request body shape (ClmChangeSecurityTaskRequest) is confirmed via the CLM API
-// Reference's interactive schema browser, expanded past its default collapsed view —
-// the target folder's Href and its new Security both nest under a Folder field; a
-// same-shaped top-level Href/Security/Status on the schema are generic Task-wrapper
-// fields this doc-generation tool reuses across every Task type, not what
-// ChangeSecurityTasks actually reads for a folder security change (an earlier version
-// of this code got this wrong from the same page's default collapsed view, which looks
-// identical to a flat {Href, Security} pair until "Folder" is expanded).
-//
-// NOT independently verified live: per explicit instruction, this project is done
-// live-testing against the customer's tenant. ChangeSecurityTasks' Status values are
-// documented in lowercase (success/waiting/failure/processing) — confirmed distinct
-// from FolderSearchTasks' PascalCase (Success/Processing), not a documentation
-// inconsistency to normalize away — is the other thing worth a second look if this
-// doesn't work in practice.
+// The request body is ClmChangeSecurityTaskRequest, see its doc for the documented schema:
+// https://developers.docusign.com/docs/clm-api/reference/tasks/changesecuritytasks/post/
+// Status values are documented in lowercase (success/waiting/failure/processing).
 func (c *Client) PatchFolderSecurity(ctx context.Context, folderID string, write ClmFolderSecurityWrite) (annotations.Annotations, error) {
 	if err := c.ensureClmReady(ctx); err != nil {
 		return nil, err
@@ -661,7 +558,7 @@ func (c *Client) PatchFolderSecurity(ctx context.Context, folderID string, write
 	var task ClmChangeSecurityTaskResponse
 	anno, err := c.doClmRequest(ctx, http.MethodPost, createURL, body, &task)
 	if err != nil {
-		return anno, fmt.Errorf("baton-docusign: failed to create CLM change-security task for folder %s: %w", folderID, err)
+		return anno, fmt.Errorf("failed to create CLM change-security task for folder %s: %w", folderID, err)
 	}
 
 	task, err = c.awaitClmChangeSecurityTask(ctx, task)
@@ -669,14 +566,14 @@ func (c *Client) PatchFolderSecurity(ctx context.Context, folderID string, write
 		return anno, err
 	}
 	if task.Status != ClmChangeSecurityStatusSuccess {
-		return anno, fmt.Errorf("baton-docusign: CLM change-security task %s for folder %s did not succeed (status %q)", task.Href, folderID, task.Status)
+		return anno, fmt.Errorf("CLM change-security task %s for folder %s did not succeed (status %q)", task.Href, folderID, task.Status)
 	}
 
 	return anno, nil
 }
 
-// clmChangeSecurityStatus* are ChangeSecurityTasks' documented Status values —
-// lowercase, distinct from FolderSearchTasks' PascalCase. See PatchFolderSecurity's doc.
+// ClmChangeSecurityStatus* are ChangeSecurityTasks' documented (lowercase) Status
+// values. See PatchFolderSecurity's doc.
 const (
 	ClmChangeSecurityStatusSuccess    = "success"
 	ClmChangeSecurityStatusWaiting    = "waiting"
@@ -685,32 +582,30 @@ const (
 )
 
 // awaitClmChangeSecurityTask polls a CLM ChangeSecurityTasks task until it leaves
-// "waiting"/"processing" — mirrors awaitClmFolderSearchTask's polling loop, but against
-// ChangeSecurityTasks' distinct (lowercase) Status vocabulary and leaner response shape
-// (no Result field: this task mutates rather than returns data, so success/failure is
-// the only thing to observe). Unverified live — see PatchFolderSecurity's doc.
+// "waiting"/"processing". The response has no Result field: this task mutates rather
+// than returns data, so success/failure is the only thing to observe.
 func (c *Client) awaitClmChangeSecurityTask(ctx context.Context, task ClmChangeSecurityTaskResponse) (ClmChangeSecurityTaskResponse, error) {
 	for attempt := 0; task.Status == ClmChangeSecurityStatusWaiting || task.Status == ClmChangeSecurityStatusProcessing; attempt++ {
 		if attempt >= clmMaxTaskPolls {
-			return task, fmt.Errorf("baton-docusign: CLM change-security task %s did not finish after %d polls", task.Href, clmMaxTaskPolls)
+			return task, fmt.Errorf("CLM change-security task %s did not finish after %d polls", task.Href, clmMaxTaskPolls)
 		}
 		select {
 		case <-ctx.Done():
 			return task, ctx.Err()
-		case <-time.After(ClmFolderSearchTaskPollInterval):
+		case <-time.After(ClmChangeSecurityTaskPollInterval):
 		}
 
 		pollURL, err := url.Parse(task.Href)
 		if err != nil {
-			return task, fmt.Errorf("baton-docusign: invalid CLM change-security task href %q: %w", task.Href, err)
+			return task, fmt.Errorf("invalid CLM change-security task href %q: %w", task.Href, err)
 		}
 		if err := c.validateClmURL(pollURL, "change-security task href"); err != nil {
 			return task, err
 		}
-		// WithNoCache: see awaitClmFolderSearchTask's identical comment — repeated polls
-		// of the same task URL must observe its latest Status, not a memoized first one.
+		// WithNoCache: repeated polls of the same task URL must observe its latest
+		// Status, not a memoized first one (uhttp caches GETs).
 		if _, err := c.doClmRequest(ctx, http.MethodGet, pollURL, nil, &task, uhttp.WithNoCache()); err != nil {
-			return task, fmt.Errorf("baton-docusign: failed to poll CLM change-security task %s: %w", task.Href, err)
+			return task, fmt.Errorf("failed to poll CLM change-security task %s: %w", task.Href, err)
 		}
 	}
 	return task, nil
@@ -732,10 +627,10 @@ func (c *Client) ListGroups(ctx context.Context, options PageOptions) ([]ClmGrou
 	var page ClmGroupPage
 	anno, err := c.doClmRequest(ctx, http.MethodGet, listURL, nil, &page)
 	if err != nil {
-		return nil, "", nil, fmt.Errorf("baton-docusign: failed to list CLM groups: %w", err)
+		return nil, "", nil, fmt.Errorf("failed to list CLM groups: %w", err)
 	}
 
-	nextToken, err := getClmNextToken(requestedPage, len(page.Items), page.Next != "", page.Total, "")
+	nextToken, err := getClmNextToken(requestedPage, len(page.Items), page.Next != "", page.Total)
 	if err != nil {
 		return nil, "", anno, err
 	}
@@ -784,10 +679,10 @@ func (c *Client) GetGroupMembers(ctx context.Context, groupID string, options Pa
 	var page ClmMemberPage
 	anno, err := c.doClmRequest(ctx, http.MethodGet, membersURL, nil, &page)
 	if err != nil {
-		return nil, "", nil, fmt.Errorf("baton-docusign: failed to list members of CLM group %s: %w", groupID, err)
+		return nil, "", nil, fmt.Errorf("failed to list members of CLM group %s: %w", groupID, err)
 	}
 
-	nextToken, err := getClmNextToken(requestedPage, len(page.Items), page.Next != "", page.Total, "")
+	nextToken, err := getClmNextToken(requestedPage, len(page.Items), page.Next != "", page.Total)
 	if err != nil {
 		return nil, "", anno, err
 	}
@@ -812,14 +707,11 @@ func (c *Client) ListMembers(ctx context.Context, options PageOptions) ([]ClmMem
 	var page ClmMemberPage
 	anno, err := c.doClmRequest(ctx, http.MethodGet, listURL, nil, &page)
 	if err != nil {
-		// Fail on a 404 rather than return NotFound, which the SDK treats as a warning and stops listing.
-		if status.Code(err) == codes.NotFound {
-			err = uhttp.WrapErrors(codes.PermissionDenied, "CLM members list returned not found", err)
-		}
-		return nil, "", nil, fmt.Errorf("baton-docusign: failed to list CLM members: %w", err)
+		err = clmNotFoundAsPermissionDenied(err, "CLM members list returned not found")
+		return nil, "", nil, fmt.Errorf("failed to list CLM members: %w", err)
 	}
 
-	nextToken, err := getClmNextToken(requestedPage, len(page.Items), page.Next != "", page.Total, "")
+	nextToken, err := getClmNextToken(requestedPage, len(page.Items), page.Next != "", page.Total)
 	if err != nil {
 		return nil, "", anno, err
 	}
@@ -857,12 +749,12 @@ func clmPageToCompletion[T any](fetchPage func(pageToken string) ([]T, string, a
 			return all, anno, nil
 		}
 		if nextPageToken == pageToken {
-			return nil, anno, fmt.Errorf("baton-docusign: CLM API returned a non-advancing pagination token while listing %s", label)
+			return nil, anno, fmt.Errorf("CLM API returned a non-advancing pagination token while listing %s", label)
 		}
 		pageToken = nextPageToken
 	}
 
-	return nil, anno, fmt.Errorf("baton-docusign: exceeded %d pages while listing %s", maxPages, label)
+	return nil, anno, fmt.Errorf("exceeded %d pages while listing %s", maxPages, label)
 }
 
 // GetMemberGroups gets the FULL current list of groups a member belongs to — required
@@ -902,10 +794,10 @@ func (c *Client) getMemberGroupsPage(ctx context.Context, memberID string, optio
 	var page ClmGroupPage
 	anno, err := c.doClmRequest(ctx, http.MethodGet, groupsURL, nil, &page, uhttp.WithNoCache())
 	if err != nil {
-		return nil, "", nil, fmt.Errorf("baton-docusign: failed to get groups for CLM member %s: %w", memberID, err)
+		return nil, "", nil, fmt.Errorf("failed to get groups for CLM member %s: %w", memberID, err)
 	}
 
-	nextToken, err := getClmNextToken(requestedPage, len(page.Items), page.Next != "", page.Total, "")
+	nextToken, err := getClmNextToken(requestedPage, len(page.Items), page.Next != "", page.Total)
 	if err != nil {
 		return nil, "", anno, err
 	}
@@ -931,7 +823,7 @@ func (c *Client) PatchMemberGroups(ctx context.Context, memberID string, newGrou
 	body := ClmMemberGroupsPatch{Groups: ClmGroupList{Items: newGroups}}
 	anno, err := c.doClmRequest(ctx, http.MethodPatch, memberURL, body, nil)
 	if err != nil {
-		return anno, fmt.Errorf("baton-docusign: failed to add CLM member %s to group(s): %w", memberID, err)
+		return anno, fmt.Errorf("failed to add CLM member %s to group(s): %w", memberID, err)
 	}
 
 	return anno, nil
@@ -955,7 +847,7 @@ func (c *Client) PutMemberGroups(ctx context.Context, memberID string, fullGroup
 	body := ClmMemberGroupsPatch{Groups: ClmGroupList{Items: fullGroups}}
 	anno, err := c.doClmRequest(ctx, http.MethodPut, memberURL, body, nil)
 	if err != nil {
-		return anno, fmt.Errorf("baton-docusign: failed to update CLM member %s group list: %w", memberID, err)
+		return anno, fmt.Errorf("failed to update CLM member %s group list: %w", memberID, err)
 	}
 
 	return anno, nil
@@ -978,10 +870,10 @@ func (c *Client) ListPermissionSets(ctx context.Context, options PageOptions) ([
 	var page ClmPermissionSetPage
 	anno, err := c.doClmRequest(ctx, http.MethodGet, listURL, nil, &page)
 	if err != nil {
-		return nil, "", nil, fmt.Errorf("baton-docusign: failed to list CLM permission sets: %w", err)
+		return nil, "", nil, fmt.Errorf("failed to list CLM permission sets: %w", err)
 	}
 
-	nextToken, err := getClmNextToken(requestedPage, len(page.Items), page.Next != "", page.Total, "")
+	nextToken, err := getClmNextToken(requestedPage, len(page.Items), page.Next != "", page.Total)
 	if err != nil {
 		return nil, "", anno, err
 	}
@@ -1014,10 +906,10 @@ func (c *Client) getMemberWorkflowQueuesPage(ctx context.Context, memberID strin
 	var page ClmWorkflowQueuePage
 	anno, err := c.doClmRequest(ctx, http.MethodGet, queuesURL, nil, &page)
 	if err != nil {
-		return nil, "", nil, fmt.Errorf("baton-docusign: failed to get workflow queues for CLM member %s: %w", memberID, err)
+		return nil, "", nil, fmt.Errorf("failed to get workflow queues for CLM member %s: %w", memberID, err)
 	}
 
-	nextToken, err := getClmNextToken(requestedPage, len(page.Items), page.Next != "", page.Total, "")
+	nextToken, err := getClmNextToken(requestedPage, len(page.Items), page.Next != "", page.Total)
 	if err != nil {
 		return nil, "", anno, err
 	}
