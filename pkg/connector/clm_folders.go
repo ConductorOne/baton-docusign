@@ -9,6 +9,7 @@ import (
 	v2 "github.com/conductorone/baton-sdk/pb/c1/connector/v2"
 	"github.com/conductorone/baton-sdk/pkg/annotations"
 	"github.com/conductorone/baton-sdk/pkg/connectorbuilder"
+	"github.com/conductorone/baton-sdk/pkg/pagination"
 	"github.com/conductorone/baton-sdk/pkg/session"
 	"github.com/conductorone/baton-sdk/pkg/types/grant"
 	rs "github.com/conductorone/baton-sdk/pkg/types/resource"
@@ -75,20 +76,21 @@ func (f *clmFolderBuilder) ResourceType(_ context.Context) *v2.ResourceType {
 // clmSystemFolderTypes are the system folder types that can sit outside the root folder's tree.
 var clmSystemFolderTypes = []string{"home", "other sources", "salesforce"}
 
-// List returns the root and system folders on the unparented call and a folder's direct
-// children otherwise.
-func (f *clmFolderBuilder) List(ctx context.Context, parentResourceID *v2.ResourceId, attr rs.SyncOpAttrs) ([]*v2.Resource, *rs.SyncOpResults, error) {
-	if parentResourceID == nil {
+// List returns the root and system folders on the first call, then one page of a search scope's
+// folders per call.
+func (f *clmFolderBuilder) List(ctx context.Context, _ *v2.ResourceId, attr rs.SyncOpAttrs) ([]*v2.Resource, *rs.SyncOpResults, error) {
+	if attr.PageToken.Token == "" {
 		rootFolder, annos, err := f.client.GetRootFolder(ctx)
 		if err != nil {
 			return nil, nil, fmt.Errorf("baton-docusign: listing CLM folders: %w", err)
 		}
-		rootResource, err := parseIntoClmFolderResource(rootFolder, nil)
+		rootResource, err := parseIntoClmFolderResource(rootFolder)
 		if err != nil {
 			return nil, nil, err
 		}
 
 		topLevelResources := []*v2.Resource{rootResource}
+		searchScopeHrefs := []string{rootFolder.Href}
 		emittedFolderIDs := map[string]bool{rootResource.Id.Resource: true}
 		for _, systemFolderType := range clmSystemFolderTypes {
 			systemFolder, systemFolderAnnos, err := f.client.FindSystemFolder(ctx, systemFolderType)
@@ -100,13 +102,7 @@ func (f *clmFolderBuilder) List(ctx context.Context, parentResourceID *v2.Resour
 				continue
 			}
 			annos = systemFolderAnnos
-			// Emitted with its real parent, so it syncs even if the walk never reaches that parent,
-			// and a walk that does reach it emits the same parent.
-			var systemFolderParentID *v2.ResourceId
-			if systemFolder.ParentFolder != nil {
-				systemFolderParentID = &v2.ResourceId{ResourceType: clmFolderResourceType.Id, Resource: clmIDFromHref(systemFolder.ParentFolder.Href)}
-			}
-			systemFolderResource, err := parseIntoClmFolderResource(systemFolder, systemFolderParentID)
+			systemFolderResource, err := parseIntoClmFolderResource(systemFolder)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -115,13 +111,29 @@ func (f *clmFolderBuilder) List(ctx context.Context, parentResourceID *v2.Resour
 			}
 			emittedFolderIDs[systemFolderResource.Id.Resource] = true
 			topLevelResources = append(topLevelResources, systemFolderResource)
+			searchScopeHrefs = append(searchScopeHrefs, systemFolder.Href)
 		}
-		return topLevelResources, &rs.SyncOpResults{Annotations: annos}, nil
+
+		// Reversed so the root is searched first.
+		bag := &pagination.Bag{}
+		for _, scopeHref := range slices.Backward(searchScopeHrefs) {
+			bag.Push(pagination.PageState{ResourceTypeID: clmFolderResourceType.Id, ResourceID: scopeHref})
+		}
+		nextPageToken, err := bag.Marshal()
+		if err != nil {
+			return nil, nil, err
+		}
+		return topLevelResources, &rs.SyncOpResults{Annotations: annos, NextPageToken: nextPageToken}, nil
 	}
 
-	folders, nextPageToken, annos, err := f.client.ListChildFolders(ctx, parentResourceID.Resource, client.PageOptions{
+	bag, pageToken, err := parsePageToken(attr.PageToken.Token, &v2.ResourceId{ResourceType: clmFolderResourceType.Id})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	folders, nextPageToken, annos, err := f.client.SearchFolders(ctx, bag.ResourceID(), client.PageOptions{
 		PageSize:  attr.PageToken.Size,
-		PageToken: attr.PageToken.Token,
+		PageToken: pageToken,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("baton-docusign: listing CLM folders: %w", err)
@@ -129,16 +141,21 @@ func (f *clmFolderBuilder) List(ctx context.Context, parentResourceID *v2.Resour
 
 	resources := make([]*v2.Resource, 0, len(folders))
 	for _, folder := range folders {
-		folderResource, err := parseIntoClmFolderResource(folder, parentResourceID)
+		folderResource, err := parseIntoClmFolderResource(folder)
 		if err != nil {
 			return nil, nil, err
 		}
 		resources = append(resources, folderResource)
 	}
 
+	outToken, err := bag.NextToken(nextPageToken)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	return resources, &rs.SyncOpResults{
 		Annotations:   annos,
-		NextPageToken: nextPageToken,
+		NextPageToken: outToken,
 	}, nil
 }
 
@@ -491,13 +508,11 @@ func newClmFolderBuilder(c *client.Client, includeRoles bool) *clmFolderBuilder 
 	}
 }
 
-func parseIntoClmFolderResource(folder *client.ClmFolder, parentResourceID *v2.ResourceId) (*v2.Resource, error) {
+func parseIntoClmFolderResource(folder *client.ClmFolder) (*v2.Resource, error) {
 	folderResource, err := rs.NewResource(
 		folder.Name,
 		clmFolderResourceType,
 		clmIDFromHref(folder.Href),
-		rs.WithParentResourceID(parentResourceID),
-		rs.WithAnnotation(&v2.ChildResourceType{ResourceTypeId: clmFolderResourceType.Id}),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("baton-docusign: failed to build CLM folder resource: %w", err)

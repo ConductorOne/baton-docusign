@@ -194,19 +194,18 @@ treated as "this member has no workflow queues" and returns empty grants. To avo
 information, make sure the authenticated user has the CLM permissions required to view
 every member's workflow queues (task groups).
 
-**Folder permissions.** The authenticated user must be able to read every CLM folder from
-the root folder down, plus the `home`, `other sources` and `salesforce` system folders if the
-account has them. A 404 while listing a folder's subfolders or reading its security fails the
-sync. Looking up a system folder skips a type only on a 404 with CLM error code 108 ("Invalid
-System Folder"); any other error fails the sync.
+**Folders.** The connector syncs every CLM folder under the root folder, plus the `home`,
+`other sources` and `salesforce` system folders if the account has them, and every folder under
+those. Folders sync as a flat list with no parent folder, and trashed folders are not synced.
+Folder grants come from each folder's explicit security; access inherited from a parent folder
+does not appear as a grant. The authenticated user must be able to read all of those folders. A
+404 from the root folder, from listing folders or from a folder's security fails the sync.
+Looking up a system folder skips a type only on a 404 with CLM error code 108 ("Invalid System
+Folder"); any other error fails the sync.
 
-ConductorOne syncs every CLM folder reachable from the root folder, at any depth, plus the
-home, other sources and salesforce system folders, if the account has them, and everything
-below them. Folders in CLM's Trash folder are not filtered out. Folder grants come from each
-folder's explicit security; access inherited from a parent folder does not appear as a grant.
-
-The folder walk makes about two CLM API calls per folder (its subfolder list and its security),
-plus one per extra page of 100 subfolders: about 3,000 calls for 1,500 folders. CLM's
+Syncing folders costs about one CLM API call per folder (to read its security) plus one call per
+100 folders listed: about 1,515 calls for 1,500 folders. Folders under a system folder that sits
+inside the root folder are listed more than once. CLM's
 [documented limits](https://developers.docusign.com/docs/clm-api/clm101/rules-and-limits) are
 6,250 calls per 15-minute interval and an hourly cap, both per account, so the other CLM
 resource types and other CLM integrations on the account draw from the same budget.
