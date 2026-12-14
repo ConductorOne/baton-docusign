@@ -52,6 +52,10 @@
       "description": "CLM folders and their explicit security."
     },
     {
+      "name": "CLM Folder Search Tasks",
+      "description": "Asynchronous task that searches for folders."
+    },
+    {
       "name": "CLM Change Security Tasks",
       "description": "Asynchronous task that sets folder security."
     },
@@ -1215,7 +1219,7 @@
           "CLM Folders"
         ],
         "summary": "Get a system folder",
-        "description": "Client.GetRootFolder and Client.FindSystemFolder. GetRootFolder sends systemFolder=root, the entry point for walking the folder tree, and fails the sync on a 404. FindSystemFolder sends home, other sources or salesforce and treats only a 404 with ErrorCode 108 (Invalid System Folder) as an account without that system folder; any other error fails the sync, as CLM answers 404 both for a missing object and for one the caller can't see. The client always sends expand=ParentFolder; the connector emits each system folder with that ParentFolder as its parent, the same parent the walk gives it.",
+        "description": "Client.GetRootFolder and Client.FindSystemFolder. GetRootFolder sends systemFolder=root, the first scope the folder search covers, and fails the sync on a 404. FindSystemFolder sends home, other sources or salesforce and treats only a 404 with ErrorCode 108 (Invalid System Folder) as an account without that system folder; any other error fails the sync, as CLM answers 404 both for a missing object and for one the caller can't see. The connector emits each system folder with no parent and searches it as a scope of its own.",
         "parameters": [
           {
             "$ref": "#/components/parameters/ClmAccountId"
@@ -1232,23 +1236,6 @@
                 "home",
                 "other sources",
                 "salesforce"
-              ]
-            }
-          },
-          {
-            "name": "expand",
-            "in": "query",
-            "required": false,
-            "description": "Related data to include. Every connector call sends ParentFolder.",
-            "style": "form",
-            "explode": true,
-            "schema": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "default": [
-                "ParentFolder"
               ]
             }
           }
@@ -1390,23 +1377,171 @@
         ]
       }
     },
-    "/v2/{accountId}/folders/{folderId}/folders": {
-      "get": {
-        "operationId": "listClmChildFolders",
+    "/v2/{accountId}/foldersearchtasks": {
+      "post": {
+        "operationId": "createClmFolderSearchTask",
         "tags": [
-          "CLM Folders"
+          "CLM Folder Search Tasks"
         ],
-        "summary": "List the child folders of a folder",
-        "description": "Client.ListChildFolders. Any 404, ErrorCodes 104 and 109 included, fails the sync: it is re-wrapped as PermissionDenied so the SDK does not treat it as a warning and skip the folder's subtree.",
+        "summary": "Create a folder search task",
+        "description": "Client.SearchFolders, first page of a scope. Searches the folders under the scope folder (InFolder), subfolders included and trashed folders excluded. The task resolves inline or stays Processing, in which case the client polls the task Href, up to 30 polls 2 seconds apart; it fails the sync on a Failure status, a missing Result, a task that does not finish, or a page with no folders while Total says more remain. The client sends the paging parameters on this call too (the vendor reference lists none for it); if the response echoes a smaller Result.Limit, that becomes the page size. A 404 fails the sync.",
         "parameters": [
           {
             "$ref": "#/components/parameters/ClmAccountId"
           },
           {
-            "name": "folderId",
+            "$ref": "#/components/parameters/ClmPageOffset"
+          },
+          {
+            "$ref": "#/components/parameters/ClmPageLimit"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClmFolderSearchTaskRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The created task; Result holds the first page of folders once the task has finished.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmFolderSearchTaskResponse"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Error response; the client decodes ClmErrorResponse.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-source": {
+          "accessed": "2026-12-11",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/api-reference-3.json",
+              "operationId": "folderSearchTasks_post"
+            },
+            {
+              "url": "https://developers.docusign.com/docs/clm-api/reference/tasks/foldersearchtasks/post.md"
+            }
+          ]
+        },
+        "servers": [
+          {
+            "url": "{clmBaseUri}",
+            "description": "CLM Object API host: the base URL resolved at runtime from the CLM account discovery response (first non-empty of ApiBaseUrl, api_base_url, ObjectApiUrl, object_api_url). Paths below already include /v2.",
+            "variables": {
+              "clmBaseUri": {
+                "default": "https://apina11.springcm.com",
+                "description": "Discovered CLM Object API host. The default is the production host listed in the published CLM API reference."
+              }
+            }
+          }
+        ]
+      }
+    },
+    "/v2/{accountId}/foldersearchtasks/{taskId}": {
+      "get": {
+        "operationId": "getClmFolderSearchTask",
+        "tags": [
+          "CLM Folder Search Tasks"
+        ],
+        "summary": "Poll a folder search task",
+        "description": "Client.awaitClmFolderSearchTask, sent only while the task Status is Processing. The request URL is the Href echoed by the create call, not a path built from an id; the client only follows it when its scheme matches the CLM base URL and its host is the CLM base host or a docusign.net / springcm.com host. It bypasses the HTTP GET cache.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClmAccountId"
+          },
+          {
+            "name": "taskId",
             "in": "path",
             "required": true,
-            "description": "Parent CLM folder id (Go argument: folderID).",
+            "description": "Task id (the last segment of the task Href; documented as taskid) (Go argument: task.Href).",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The task state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmFolderSearchTaskResponse"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "Error response; the client decodes ClmErrorResponse.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClmErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "x-source": {
+          "accessed": "2026-12-11",
+          "evidence": "docs",
+          "references": [
+            {
+              "url": "https://docusign.docs.buildwithfern.com/openapi/api-reference-3.json",
+              "operationId": "folderSearchTasks_get"
+            },
+            {
+              "url": "https://developers.docusign.com/docs/clm-api/reference/tasks/foldersearchtasks/get.md"
+            }
+          ]
+        },
+        "servers": [
+          {
+            "url": "{clmBaseUri}",
+            "description": "CLM Object API host: the base URL resolved at runtime from the CLM account discovery response (first non-empty of ApiBaseUrl, api_base_url, ObjectApiUrl, object_api_url). Paths below already include /v2.",
+            "variables": {
+              "clmBaseUri": {
+                "default": "https://apina11.springcm.com",
+                "description": "Discovered CLM Object API host. The default is the production host listed in the published CLM API reference."
+              }
+            }
+          }
+        ]
+      }
+    },
+    "/v2/{accountId}/foldersearchtasks/{taskId}/result": {
+      "get": {
+        "operationId": "getClmFolderSearchResult",
+        "tags": [
+          "CLM Folder Search Tasks"
+        ],
+        "summary": "Get a page of folder search results",
+        "description": "Client.getClmFolderSearchResultPage, for every page after the first. Continuation pages do not re-POST: the page token carries the task's Result Href, and the client requests that Href, validated like the task Href, with the next pageSortParams.offset and limit. A 404 fails the sync, and so does a page with no folders while Total says more remain.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ClmAccountId"
+          },
+          {
+            "name": "taskId",
+            "in": "path",
+            "required": true,
+            "description": "Task id (the last segment of the task Href; documented as taskid) (Go argument: resultHref).",
             "schema": {
               "type": "string"
             }
@@ -1420,7 +1555,7 @@
         ],
         "responses": {
           "200": {
-            "description": "A page of child folders.",
+            "description": "A page of the folders the search matched.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1450,15 +1585,15 @@
           "terminatesWhen": "no items returned, or offset + items >= Total when Total > 0, or a short page with an empty Next while Total does not indicate more; Next is only tested for non-empty, never followed"
         },
         "x-source": {
-          "accessed": "2026-11-30",
+          "accessed": "2026-12-11",
           "evidence": "docs",
           "references": [
             {
               "url": "https://docusign.docs.buildwithfern.com/openapi/api-reference-3.json",
-              "operationId": "folders_getchildfolders"
+              "operationId": "folderSearchTasks_getsearchresult"
             },
             {
-              "url": "https://developers.docusign.com/docs/clm-api/reference/objects/folders/getchildfolders.md"
+              "url": "https://developers.docusign.com/docs/clm-api/reference/tasks/foldersearchtasks/getsearchresult.md"
             }
           ]
         },
@@ -3533,6 +3668,46 @@
             }
           }
         ]
+      },
+      "ClmFolderSearchTaskRequest": {
+        "type": "object",
+        "properties": {
+          "Title": {
+            "type": "string",
+            "description": "Always sent, empty."
+          },
+          "InFolder": {
+            "$ref": "#/components/schemas/ClmFolderRef",
+            "description": "The scope folder; only its Href is sent."
+          },
+          "IncludeSubFolders": {
+            "type": "boolean",
+            "description": "Always sent as true."
+          },
+          "IsInTrash": {
+            "type": "boolean",
+            "description": "Always sent as false, which leaves trashed folders out."
+          }
+        },
+        "description": "Body of the folder search create call (Go: ClmFolderSearchTaskRequest)."
+      },
+      "ClmFolderSearchTaskResponse": {
+        "type": "object",
+        "properties": {
+          "Href": {
+            "type": "string",
+            "description": "The task's own URL, polled by the client."
+          },
+          "Status": {
+            "type": "string",
+            "description": "Progress of the task; the vendor documents no values. The client polls while it is Processing and fails the sync on Failure."
+          },
+          "Result": {
+            "$ref": "#/components/schemas/ClmFolderPage",
+            "description": "The matching folders, one page; the client requires it once the task is no longer Processing."
+          }
+        },
+        "description": "Go: ClmFolderSearchTaskResponse; the create call and the task poll return the same envelope."
       },
       "ClmChangeSecurityTaskFolder": {
         "type": "object",

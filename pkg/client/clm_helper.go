@@ -34,7 +34,7 @@ func preparePagedRequestClm(baseURL *url.URL, endpoint string, options PageOptio
 	}
 
 	fullURL := baseURL.ResolveReference(endpointURL)
-	q := fullURL.Query()
+	query := fullURL.Query()
 
 	offset := 0
 	requests := 0
@@ -46,24 +46,26 @@ func preparePagedRequestClm(baseURL *url.URL, endpoint string, options PageOptio
 		offset = decoded.Offset
 		requests = decoded.Requests
 	}
-	q.Set("pageSortParams.offset", strconv.Itoa(offset))
+	query.Set("pageSortParams.offset", strconv.Itoa(offset))
 
 	pageSize := options.PageSize
 	if pageSize <= 0 || pageSize > clmMaxPageSize {
 		pageSize = clmMaxPageSize
 	}
-	q.Set("pageSortParams.limit", strconv.Itoa(pageSize))
+	query.Set("pageSortParams.limit", strconv.Itoa(pageSize))
 
-	fullURL.RawQuery = q.Encode()
+	fullURL.RawQuery = query.Encode()
 	return fullURL, clmRequestedPage{Offset: offset, PageSize: pageSize, Requests: requests}, nil
 }
 
 // clmPageToken is the internal offset-based continuation token for CLM pagination.
 // Requests counts how many requests this pagination sequence has made so far — see
-// maxClmListPages.
+// maxClmListPages. ResultHref is set only by SearchFolders: a search's results live at a
+// per-task URL that CLM returns from the create call, so the token carries it forward.
 type clmPageToken struct {
-	Offset   int `json:"offset"`
-	Requests int `json:"requests"`
+	Offset     int    `json:"offset"`
+	Requests   int    `json:"requests"`
+	ResultHref string `json:"resultHref,omitempty"`
 }
 
 func encodeClmPageToken(pt *clmPageToken) string {
@@ -86,15 +88,16 @@ func decodeClmPageToken(token string) (*clmPageToken, error) {
 	return &pt, nil
 }
 
-// maxClmListPages caps the pages one list sequence may walk, so an endpoint that ignores
+// maxClmListPages caps the pages of a list with no Total, so an endpoint that ignores
 // pageSortParams.offset fails the sync instead of paginating forever.
 const maxClmListPages = 1000
 
 // getClmNextToken returns the token for the next page, or "" when listing is done. It stops on
 // an empty page, once the next offset reaches a positive Total, or on a short page with no Next
-// link and no Total; otherwise it continues. It errors when the page count (the larger of
-// requests made and offset/PageSize) reaches maxClmListPages.
-func getClmNextToken(requested clmRequestedPage, itemCount int, hasNext bool, total int) (string, error) {
+// link and no Total; otherwise it continues. With no Total, it errors when the page count (the
+// larger of requests made and offset/PageSize) reaches maxClmListPages. resultHref goes into the
+// token as is; only SearchFolders passes one.
+func getClmNextToken(requested clmRequestedPage, itemCount int, hasNext bool, total int, resultHref string) (string, error) {
 	if itemCount == 0 {
 		return "", nil
 	}
@@ -114,9 +117,18 @@ func getClmNextToken(requested clmRequestedPage, itemCount int, hasNext bool, to
 			pageEstimate = floor
 		}
 	}
-	if pageEstimate >= maxClmListPages {
+	if total <= 0 && pageEstimate >= maxClmListPages {
 		return "", fmt.Errorf("exceeded %d pages paginating a CLM list — the API may be ignoring the requested offset", maxClmListPages)
 	}
 
-	return encodeClmPageToken(&clmPageToken{Offset: nextOffset, Requests: nextRequests}), nil
+	return encodeClmPageToken(&clmPageToken{Offset: nextOffset, Requests: nextRequests, ResultHref: resultHref}), nil
+}
+
+// clmFolderSearchEndedEarly fails an empty search page short of Total: ending the scope there
+// would drop the folders CLM never returned, and C1 would delete them.
+func clmFolderSearchEndedEarly(requested clmRequestedPage, itemCount int, total int) error {
+	if itemCount == 0 && total > requested.Offset {
+		return fmt.Errorf("CLM folder search returned no folders at offset %d of Total %d", requested.Offset, total)
+	}
+	return nil
 }

@@ -135,10 +135,30 @@ type ClmFolderRef struct {
 	Name string `json:"Name,omitempty"`
 }
 
-// ClmFolderPage is the paginated collection of ClmFolder (e.g. a folder's child folders).
+// ClmFolderPage is the paginated collection of ClmFolder (e.g. a folder search's result).
 type ClmFolderPage struct {
 	ClmPage
 	Items []*ClmFolder `json:"Items"`
+}
+
+// ClmFolderSearchTaskRequest is the body for POST .../foldersearchtasks. Title and IsInTrash are
+// always sent, even empty/false: {"Title": ""} is the request known to be accepted, and IsInTrash
+// false leaves trashed items out. Documented shape:
+// https://developers.docusign.com/docs/clm-api/reference/tasks/foldersearchtasks/post
+type ClmFolderSearchTaskRequest struct {
+	Title             string       `json:"Title"`
+	InFolder          ClmFolderRef `json:"InFolder"`
+	IncludeSubFolders bool         `json:"IncludeSubFolders"`
+	IsInTrash         bool         `json:"IsInTrash"`
+}
+
+// ClmFolderSearchTaskResponse is CLM's FolderSearchTasks response envelope, the same whether it
+// comes from the create POST or a poll GET on the task's own Href. Status is Title-Case
+// ("Success"/"Processing"), unlike ChangeSecurityTasks' lowercase one.
+type ClmFolderSearchTaskResponse struct {
+	Status string         `json:"Status"`
+	Href   string         `json:"Href"`
+	Result *ClmFolderPage `json:"Result,omitempty"`
 }
 
 // ClmChangeSecurityTaskResponse is CLM's ChangeSecurityTasks response envelope. The documented

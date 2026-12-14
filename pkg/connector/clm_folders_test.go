@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -85,6 +85,8 @@ func TestClmFolderBuilder_List_FailsWhenClmUnavailable(t *testing.T) {
 	}
 }
 
+// The first call emits the root folder alone when the account has no other system folder; the
+// folders under it come from the following calls.
 func TestClmFolderBuilder_List(t *testing.T) {
 	_, clmClient := clmtest.NewServer(t)
 	folderBuilder := newClmFolderBuilder(clmClient, true)
@@ -92,47 +94,44 @@ func TestClmFolderBuilder_List(t *testing.T) {
 
 	roots, syncResults, err := folderBuilder.List(ctx, nil, rs.SyncOpAttrs{PageToken: pagination.Token{Size: 1}})
 	if err != nil {
-		t.Fatalf("List(nil): %v", err)
+		t.Fatalf("List(first call): %v", err)
 	}
-	if len(roots) != 1 || roots[0].Id.Resource != "folder-root" || roots[0].ParentResourceId != nil || syncResults.NextPageToken != "" {
-		t.Fatalf("expected the unparented call to return only the root folder without a parent or next page, got %v (next %q)", roots, syncResults.NextPageToken)
+	if len(roots) != 1 || roots[0].Id.Resource != "folder-root" || syncResults.NextPageToken == "" {
+		t.Fatalf("expected the first call to return only the root folder and a token for its search, got %v (next %q)", roots, syncResults.NextPageToken)
 	}
 
 	var children []*v2.Resource
-	pageToken := ""
+	pageToken := syncResults.NextPageToken
 	for i := 0; i < 10; i++ {
-		resources, syncResults, err := folderBuilder.List(ctx, roots[0].Id, rs.SyncOpAttrs{PageToken: pagination.Token{Size: 1, Token: pageToken}})
+		resources, syncResults, err := folderBuilder.List(ctx, nil, rs.SyncOpAttrs{PageToken: pagination.Token{Size: 1, Token: pageToken}})
 		if err != nil {
 			t.Fatalf("List page %d: %v", i, err)
 		}
 		children = append(children, resources...)
-		if syncResults.NextPageToken == "" {
+		pageToken = syncResults.NextPageToken
+		if pageToken == "" {
 			break
 		}
-		pageToken = syncResults.NextPageToken
 	}
 
 	if len(children) != 2 {
 		t.Fatalf("expected 2 CLM folders under the root (templates, contracts), got %d", len(children))
 	}
-	for _, child := range children {
-		if child.ParentResourceId.GetResource() != "folder-root" {
-			t.Errorf("folder %s: expected parent folder-root, got %v", child.Id.Resource, child.ParentResourceId)
-		}
-	}
 }
 
-func TestClmFolderBuilder_List_ReturnsChildFolderErrors(t *testing.T) {
+func TestClmFolderBuilder_List_ReturnsSearchErrors(t *testing.T) {
 	srv, clmClient := clmtest.NewServer(t)
-	srv.ForceListChildFoldersError("folder-templates", http.StatusNotFound, 103)
+	srv.ForceFolderSearchError("folder-root", http.StatusNotFound, 103)
 	folderBuilder := newClmFolderBuilder(clmClient, true)
 
-	_, _, err := folderBuilder.List(context.Background(), &v2.ResourceId{ResourceType: clmFolderResourceType.Id, Resource: "folder-templates"}, rs.SyncOpAttrs{})
-	if err == nil {
-		t.Fatal("expected List to return the error for a failing parent folder, got nil")
+	_, firstResults, err := folderBuilder.List(context.Background(), nil, rs.SyncOpAttrs{})
+	if err != nil {
+		t.Fatalf("List(first call): %v", err)
 	}
-	if status.Code(err) != codes.PermissionDenied {
-		t.Errorf("expected PermissionDenied for a failing parent folder, got code %s (err: %v)", status.Code(err), err)
+
+	_, _, err = folderBuilder.List(context.Background(), nil, rs.SyncOpAttrs{PageToken: pagination.Token{Token: firstResults.NextPageToken}})
+	if status.Code(err) != codes.NotFound {
+		t.Fatalf("expected NotFound for a failing folder search, got %v", err)
 	}
 }
 
@@ -142,116 +141,110 @@ func TestClmFolderBuilder_List_SystemFolderNotFoundFailsSync(t *testing.T) {
 	folderBuilder := newClmFolderBuilder(clmClient, true)
 
 	_, _, err := folderBuilder.List(context.Background(), nil, rs.SyncOpAttrs{})
-	if status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("expected PermissionDenied for a system folder 404 other than ErrorCode 108, got %v", err)
+	if status.Code(err) != codes.NotFound {
+		t.Fatalf("expected NotFound for a system folder 404 other than ErrorCode 108, got %v", err)
 	}
 }
 
-func TestClmFolderBuilder_List_EmitsSystemFoldersWithTheirParents(t *testing.T) {
-	srv, clmClient := clmtest.NewServer(t)
-	srv.SeedFolderTree()
-	folderBuilder := newClmFolderBuilder(clmClient, true)
-
-	topLevelFolders, _, err := folderBuilder.List(context.Background(), nil, rs.SyncOpAttrs{})
-	if err != nil {
-		t.Fatalf("List(nil): %v", err)
-	}
-
-	gotParents := map[string]string{}
-	for _, folderResource := range topLevelFolders {
-		gotParents[folderResource.Id.Resource] = folderResource.GetParentResourceId().GetResource()
-	}
-	wantParents := map[string]string{
-		"folder-root":          "",
-		"folder-home":          "",
-		"folder-other-sources": "folder-root",
-		"folder-salesforce":    "folder-other-sources",
-	}
-	if !maps.Equal(gotParents, wantParents) {
-		t.Errorf("top-level folders and parents = %v, want %v", gotParents, wantParents)
-	}
-}
-
-// TestClmFolderBuilder_List_WalksWholeFolderTree walks a wide and deep folder tree, plus a
-// Home tree outside the root.
-func TestClmFolderBuilder_List_WalksWholeFolderTree(t *testing.T) {
-	srv, clmClient := clmtest.NewServer(t)
-	srv.SeedFolderTree()
-
-	assertClmFolderWalkReachesWholeTree(t, srv, newClmFolderBuilder(clmClient, true))
-}
-
-// A child-list 404 fails the sync, ErrorCode 104 included.
-func TestClmFolderBuilder_List_ChildListNotFoundCodeFailsSync(t *testing.T) {
-	srv, clmClient := clmtest.NewServer(t)
-	srv.SeedFolderTree()
-	srv.ForceListChildFoldersError("folder-trash-old-contracts", http.StatusNotFound, 104)
-	folderBuilder := newClmFolderBuilder(clmClient, true)
-
-	_, _, err := folderBuilder.List(context.Background(), &v2.ResourceId{ResourceType: clmFolderResourceType.Id, Resource: "folder-trash-old-contracts"}, rs.SyncOpAttrs{})
-	if status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("expected PermissionDenied for a child folder list 404 with ErrorCode 104, got %v", err)
-	}
-}
-
-// assertClmFolderWalkReachesWholeTree drives List the way the SDK does: one unparented call,
-// then one parented call per folder however often it is emitted, and compares the emitted
-// folders and their parents with the mock's tree.
-func assertClmFolderWalkReachesWholeTree(t *testing.T, srv *clmtest.Server, folderBuilder *clmFolderBuilder) {
+// listAllClmFolders drives List the way the SDK does, feeding each call the token the last one
+// returned, and returns every emitted folder (repeats included) and the number of calls.
+func listAllClmFolders(t *testing.T, folderBuilder *clmFolderBuilder) ([]*v2.Resource, int) {
 	t.Helper()
-	ctx := context.Background()
 
-	gotParents := map[string]string{}
-	pendingParents := []*v2.ResourceId{nil}
-	for len(pendingParents) > 0 {
-		parentID := pendingParents[0]
-		pendingParents = pendingParents[1:]
+	var emitted []*v2.Resource
+	pageToken := ""
+	for calls := 1; calls <= 100; calls++ { // safety bound for the test loop itself
+		resources, syncResults, err := folderBuilder.List(context.Background(), nil, rs.SyncOpAttrs{PageToken: pagination.Token{Size: 100, Token: pageToken}})
+		if err != nil {
+			t.Fatalf("List call %d: %v", calls, err)
+		}
+		emitted = append(emitted, resources...)
+		pageToken = syncResults.NextPageToken
+		if pageToken == "" {
+			return emitted, calls
+		}
+	}
+	t.Fatal("List did not finish within 100 calls")
+	return nil, 0
+}
 
-		pageToken := ""
-		for {
-			resources, syncResults, err := folderBuilder.List(ctx, parentID, rs.SyncOpAttrs{PageToken: pagination.Token{Token: pageToken}})
-			if err != nil {
-				t.Fatalf("List(parent=%v): %v", parentID, err)
-			}
+// The first call emits the root and every system folder, none with a parent or a ChildResourceType;
+// each of them is then searched once, root first, even where one sits inside another's tree.
+func TestClmFolderBuilder_List_EmitsSystemFoldersWithoutParents(t *testing.T) {
+	srv, clmClient := clmtest.NewServer(t)
+	srv.SeedFolderTree()
+	folderBuilder := newClmFolderBuilder(clmClient, true)
 
-			for _, folderResource := range resources {
-				folderID := folderResource.Id.Resource
-				parentFolderID := folderResource.GetParentResourceId().GetResource()
-				if seenParentID, seen := gotParents[folderID]; seen {
-					if seenParentID != parentFolderID {
-						t.Fatalf("folder %s emitted with parent %q and with parent %q", folderID, seenParentID, parentFolderID)
-					}
-					continue
-				}
-				gotParents[folderID] = parentFolderID
+	topLevelFolders, syncResults, err := folderBuilder.List(context.Background(), nil, rs.SyncOpAttrs{})
+	if err != nil {
+		t.Fatalf("List(first call): %v", err)
+	}
+	if syncResults.NextPageToken == "" {
+		t.Fatal("expected a token for the searches still to run")
+	}
 
-				var child v2.ChildResourceType
-				folderAnnos := annotations.Annotations(folderResource.Annotations)
-				hasChild, err := folderAnnos.Pick(&child)
-				if err != nil {
-					t.Fatalf("folder %s: Pick(ChildResourceType): %v", folderID, err)
-				}
-				if hasChild && child.ResourceTypeId == clmFolderResourceType.Id {
-					pendingParents = append(pendingParents, folderResource.Id)
-				}
-			}
+	var gotIDs []string
+	for _, folderResource := range topLevelFolders {
+		gotIDs = append(gotIDs, folderResource.Id.Resource)
+		if folderResource.ParentResourceId != nil {
+			t.Errorf("folder %s: expected no parent, got %v", folderResource.Id.Resource, folderResource.ParentResourceId)
+		}
+		folderAnnos := annotations.Annotations(folderResource.Annotations)
+		hasChild, err := folderAnnos.Pick(&v2.ChildResourceType{})
+		if err != nil || hasChild {
+			t.Errorf("folder %s: expected no ChildResourceType annotation (picked %v, err %v)", folderResource.Id.Resource, hasChild, err)
+		}
+	}
+	wantIDs := []string{"folder-root", "folder-home", "folder-other-sources", "folder-salesforce"}
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Errorf("top-level folders = %v, want %v", gotIDs, wantIDs)
+	}
+}
 
-			if syncResults == nil || syncResults.NextPageToken == "" {
-				break
-			}
-			pageToken = syncResults.NextPageToken
+// listAllClmFolders over the seeded tree: the root's search returns 347 folders (every folder under it
+// except the 2 under Trash, Home's tree not being under it), Other Sources' 61, Salesforce's 60, Home's 3.
+// That is 1 + 4 + 1 + 1 + 1 calls: the first call, then 100-folder pages for the root and one page for
+// each other scope.
+func TestClmFolderBuilder_List_SearchesEachScope(t *testing.T) {
+	srv, clmClient := clmtest.NewServer(t)
+	srv.SeedFolderTree()
+
+	emitted, calls := listAllClmFolders(t, newClmFolderBuilder(clmClient, true))
+
+	if calls != 8 {
+		t.Errorf("expected 8 List calls, got %d", calls)
+	}
+
+	timesEmitted := map[string]int{}
+	for _, folderResource := range emitted {
+		timesEmitted[folderResource.Id.Resource]++
+	}
+	// Salesforce is emitted by the first call, the root's search and Other Sources' search; its own
+	// search skips it. Its children are in the root's, Other Sources' and its own.
+	if timesEmitted["folder-salesforce"] != 3 || timesEmitted["folder-salesforce-001"] != 3 {
+		t.Errorf("expected folder-salesforce and folder-salesforce-001 emitted 3 times each, got %d and %d", timesEmitted["folder-salesforce"], timesEmitted["folder-salesforce-001"])
+	}
+	// 354 seeded folders less the 2 under Trash.
+	if len(timesEmitted) != 352 {
+		t.Errorf("expected 352 distinct folders, got %d", len(timesEmitted))
+	}
+	for _, trashedID := range []string{"folder-trash-20261103", "folder-trash-old-contracts"} {
+		if timesEmitted[trashedID] != 0 {
+			t.Errorf("expected %s, under Trash, not to be emitted", trashedID)
 		}
 	}
 
-	wantParents := srv.FolderParents()
-	if len(gotParents) != len(wantParents) {
-		t.Fatalf("walk emitted %d folders, want %d", len(gotParents), len(wantParents))
-	}
-
-	for folderID, wantParent := range wantParents {
-		if gotParents[folderID] != wantParent {
-			t.Errorf("folder %s: parent %q, want %q", folderID, gotParents[folderID], wantParent)
+	var scopeHrefs []string
+	for _, requestBody := range srv.FolderSearchRequestBodies() {
+		inFolder, ok := requestBody["InFolder"].(map[string]any)
+		if !ok {
+			t.Fatalf("search request without an InFolder object: %v", requestBody)
 		}
+		scopeHrefs = append(scopeHrefs, fmt.Sprint(inFolder["Href"]))
+	}
+	wantScopeHrefs := []string{srv.FolderHref("folder-root"), srv.FolderHref("folder-home"), srv.FolderHref("folder-other-sources"), srv.FolderHref("folder-salesforce")}
+	if !slices.Equal(scopeHrefs, wantScopeHrefs) {
+		t.Errorf("searched scopes = %v, want %v", scopeHrefs, wantScopeHrefs)
 	}
 }
 

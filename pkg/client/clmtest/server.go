@@ -29,7 +29,9 @@
 //	GET   /api/v2/{accountId}/account                   — CLM account discovery (ensureClmInitialized)
 //	GET   /v2/{accountId}/folders/type                  — GetRootFolder, FindSystemFolder
 //	GET   /v2/{accountId}/folders/{id}                  — GetFolder (supports ?expand=Security)
-//	GET   /v2/{accountId}/folders/{id}/folders           — ListChildFolders (paginated)
+//	POST  /v2/{accountId}/foldersearchtasks             — SearchFolders (create task; resolves inline)
+//	GET   /v2/{accountId}/foldersearchtasks/{id}        — SearchFolders (poll a task — see SetPendingFolderSearchPolls)
+//	GET   /v2/{accountId}/foldersearchtasks/{id}/result — SearchFolders (continuation pages)
 //	POST  /v2/{accountId}/changesecuritytasks           — PatchFolderSecurity (create task; resolves inline)
 //	GET   /v2/{accountId}/changesecuritytasks/{id}      — PatchFolderSecurity (poll a task — see PendingChangeSecurityPolls)
 //	GET   /v2/{accountId}/groups                        — ListGroups
@@ -50,6 +52,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -126,13 +129,21 @@ type Server struct {
 
 	forcedListMembersStatus int // when non-zero, GET .../members fails with this HTTP status, for tests
 
-	forcedChildFoldersErrors map[string]forcedClmError // folderID -> forced GET .../folders/{id}/folders error, for tests
+	forcedFolderSearchErrors map[string]forcedClmError // scope folderID -> forced POST .../foldersearchtasks error, for tests
 
 	forcedSystemFolderErrors map[string]forcedClmError // system folder type -> forced GET .../folders/type error, for tests
 
 	lastPatchedMemberGroupHrefs map[string][]string // memberID -> the raw Href strings the last PATCH request body carried, for tests
 
 	nextChangeSecurityTaskID int // incrementing counter for mock ChangeSecurityTasks task IDs
+
+	nextFolderSearchTaskID       int                 // incrementing counter for mock FolderSearchTasks task IDs
+	folderSearchTasks            map[string][]string // task ID -> the folder IDs its search matched, in result order
+	folderSearchRequestBodies    []map[string]any    // the raw JSON bodies POST .../foldersearchtasks received, for tests
+	pendingFolderSearchPolls     int                 // see SetPendingFolderSearchPolls
+	omitFolderSearchResultHref   bool                // see SetOmitFolderSearchResultHref
+	folderSearchTaskHrefOverride string              // see SetFolderSearchTaskHrefOverride
+	folderSearchTotalOverride    int                 // see SetFolderSearchTotalOverride
 
 	// pendingChangeSecurityPolls, when > 0, makes the next PatchFolderSecurity task
 	// created via POST /changesecuritytasks come back "waiting" this many times before
@@ -169,12 +180,12 @@ type forcedClmError struct {
 	errorCode int
 }
 
-// ForceListChildFoldersError makes GET .../folders/{id}/folders fail for exactly this
+// ForceFolderSearchError makes POST .../foldersearchtasks fail for exactly this scope
 // folderID with the given HTTP status and CLM ErrorCode.
-func (s *Server) ForceListChildFoldersError(folderID string, status, errorCode int) {
+func (s *Server) ForceFolderSearchError(folderID string, status, errorCode int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.forcedChildFoldersErrors[folderID] = forcedClmError{status: status, errorCode: errorCode}
+	s.forcedFolderSearchErrors[folderID] = forcedClmError{status: status, errorCode: errorCode}
 }
 
 // ForceSystemFolderError makes GET .../folders/type fail for exactly this systemFolder type
@@ -185,22 +196,50 @@ func (s *Server) ForceSystemFolderError(systemFolderType string, status int, err
 	s.forcedSystemFolderErrors[systemFolderType] = forcedClmError{status: status, errorCode: errorCode}
 }
 
-// FolderParents maps every folder ID to its parent's ID, or "" for the root and any system
-// folder outside it — for asserting a folder walk reached the whole tree with the right parents.
-func (s *Server) FolderParents() map[string]string {
+// SetPendingFolderSearchPolls makes the next folder search task created by this server
+// require n polls of GET .../foldersearchtasks/{id} before resolving to "Success" —
+// exercises SearchFolders' awaitClmFolderSearchTask polling loop.
+func (s *Server) SetPendingFolderSearchPolls(n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	parents := make(map[string]string, len(s.folders))
-	for id, folder := range s.folders {
-		parents[id] = ""
-		if folder.ParentFolder != nil {
-			parents[id] = idFromHref(folder.ParentFolder.Href)
-		}
-	}
-	return parents
+	s.pendingFolderSearchPolls = n
 }
 
-// SetChangeSecurityTaskHrefOverride makes the next change-security task response carry
+// SetFolderSearchTaskHrefOverride makes every folder search task response carry the
+// given Href instead of this server's own — used to pin the client's host-validation
+// guard (Client.validateClmURL) against a task Href pointing at an unexpected host.
+func (s *Server) SetFolderSearchTaskHrefOverride(href string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.folderSearchTaskHrefOverride = href
+}
+
+// SetOmitFolderSearchResultHref makes every successful FolderSearchTasks response
+// leave Result.Href empty while more pages remain. Used to pin SearchFolders' guard
+// against minting a continuation token that would re-POST a new search.
+func (s *Server) SetOmitFolderSearchResultHref(omit bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.omitFolderSearchResultHref = omit
+}
+
+// SetFolderSearchTotalOverride makes every folder search page report this Total instead of the real
+// match count when it is above zero, so a page can hold fewer folders than Total says remain.
+func (s *Server) SetFolderSearchTotalOverride(total int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.folderSearchTotalOverride = total
+}
+
+// FolderSearchRequestBodies returns the raw JSON bodies of every POST .../foldersearchtasks
+// request received, in order, so a test can assert exactly which fields the client sent.
+func (s *Server) FolderSearchRequestBodies() []map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.folderSearchRequestBodies)
+}
+
+// SetChangeSecurityTaskHrefOverride makes every change-security task response carry
 // the given Href instead of this server's own — used to pin the client's host-validation
 // guard (Client.validateClmURL) against a task Href pointing at an unexpected host.
 func (s *Server) SetChangeSecurityTaskHrefOverride(href string) {
@@ -439,7 +478,8 @@ func newState() *Server {
 		folders:                          make(map[string]*client.ClmFolder),
 		folderChildren:                   make(map[string][]string),
 		systemFolderIDs:                  make(map[string]string),
-		forcedChildFoldersErrors:         make(map[string]forcedClmError),
+		forcedFolderSearchErrors:         make(map[string]forcedClmError),
+		folderSearchTasks:                make(map[string][]string),
 		forcedSystemFolderErrors:         make(map[string]forcedClmError),
 		groups:                           make(map[string]*client.ClmGroup),
 		groupMembers:                     make(map[string][]string),
@@ -461,7 +501,9 @@ func newMux(s *Server) *http.ServeMux {
 	mux.HandleFunc("GET /api/v2/{accountId}/account", s.requireAuth(s.handleClmAccountDiscovery))
 	mux.HandleFunc("GET /v2/{accountId}/folders/type", s.requireAuth(s.handleGetSystemFolder))
 	mux.HandleFunc("GET /v2/{accountId}/folders/{id}", s.requireAuth(s.handleGetFolder))
-	mux.HandleFunc("GET /v2/{accountId}/folders/{id}/folders", s.requireAuth(s.handleListChildFolders))
+	mux.HandleFunc("POST /v2/{accountId}/foldersearchtasks", s.requireAuth(s.handleCreateFolderSearchTask))
+	mux.HandleFunc("GET /v2/{accountId}/foldersearchtasks/{id}", s.requireAuth(s.handlePollFolderSearchTask))
+	mux.HandleFunc("GET /v2/{accountId}/foldersearchtasks/{id}/result", s.requireAuth(s.handleFolderSearchTaskResult))
 	mux.HandleFunc("POST /v2/{accountId}/changesecuritytasks", s.requireAuth(s.handleCreateChangeSecurityTask))
 	mux.HandleFunc("GET /v2/{accountId}/changesecuritytasks/{id}", s.requireAuth(s.handlePollChangeSecurityTask))
 	mux.HandleFunc("GET /v2/{accountId}/groups", s.requireAuth(s.handleListGroups))

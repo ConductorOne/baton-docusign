@@ -16,6 +16,7 @@ const (
 	roleFullSubscriberName = "FullSubscriber"
 	roleUnheldName         = "UnheldRole"
 	rootFolderID           = "folder-root"
+	trashFolderID          = "folder-trash"
 )
 
 // seed populates a freshly constructed Server with fixture data. Diversity matters
@@ -213,8 +214,8 @@ func (s *Server) SeedFolderTree() {
 	s.addFolder("folder-agreements", "Agreements", rootFolderID)
 	s.addFolder("folder-company", "Company", rootFolderID)
 
-	s.addFolder("folder-trash", "Trash", rootFolderID)
-	s.addFolder("folder-trash-20261103", "20261103", "folder-trash")
+	s.addFolder(trashFolderID, "Trash", rootFolderID)
+	s.addFolder("folder-trash-20261103", "20261103", trashFolderID)
 	s.addFolder("folder-trash-old-contracts", "Old Contracts", "folder-trash-20261103")
 
 	agreementIDs := s.addChildFolders("folder-agreements", "Agreement", 150)
