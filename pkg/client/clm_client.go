@@ -393,15 +393,6 @@ func (c *Client) systemFolderURL(ctx context.Context, systemFolderType string) (
 	return folderURL, nil
 }
 
-// clmNotFoundAsPermissionDenied makes a 404 fail the sync: the SDK downgrades NotFound to a
-// warning in Entitlements, Grants and child-resource List, though a top-level List fails anyway.
-func clmNotFoundAsPermissionDenied(err error, message string) error {
-	if status.Code(err) == codes.NotFound {
-		return uhttp.WrapErrors(codes.PermissionDenied, message, err)
-	}
-	return err
-}
-
 // GetRootFolder fetches the account's root folder, the first scope to search for folders
 // with SearchFolders. Doc URL:
 // https://developers.docusign.com/docs/clm-api/reference/objects/folders/getbysystemtype/
@@ -493,7 +484,8 @@ func (c *Client) SearchFolders(ctx context.Context, scopeHref string, options Pa
 	if err := clmFolderSearchEndedEarly(requestedPage, len(task.Result.Items), task.Result.Total); err != nil {
 		return nil, "", anno, err
 	}
-	nextToken, err := getClmNextToken(requestedPage, len(task.Result.Items), task.Result.Next != "", task.Result.Total, task.Result.Href)
+	searchTotal := clmFolderSearchTotal(requestedPage, len(task.Result.Items), task.Result.Next != "", task.Result.Total)
+	nextToken, err := getClmNextToken(requestedPage, len(task.Result.Items), task.Result.Next != "", searchTotal, task.Result.Href)
 	if err != nil {
 		return nil, "", anno, err
 	}
@@ -528,7 +520,8 @@ func (c *Client) getClmFolderSearchResultPage(ctx context.Context, resultHref st
 	if err := clmFolderSearchEndedEarly(requestedPage, len(page.Items), page.Total); err != nil {
 		return nil, "", anno, err
 	}
-	nextToken, err := getClmNextToken(requestedPage, len(page.Items), page.Next != "", page.Total, resultHref)
+	searchTotal := clmFolderSearchTotal(requestedPage, len(page.Items), page.Next != "", page.Total)
+	nextToken, err := getClmNextToken(requestedPage, len(page.Items), page.Next != "", searchTotal, resultHref)
 	if err != nil {
 		return nil, "", anno, err
 	}
@@ -568,18 +561,16 @@ func (c *Client) awaitClmFolderSearchTask(ctx context.Context, task ClmFolderSea
 
 // GetFolder fetches a single folder, optionally expanding Security to get its explicit
 // (non-inherited) folder security entries. The response may be served from the shared
-// HTTP GET cache. A 404 fails the sync, because CLM answers 404 both for a missing object
-// and for one the caller can't see.
+// HTTP GET cache. A 404 is returned as NotFound: CLM answers 404 both for a missing folder and
+// for one the caller can't see, so folder Grants re-reads the folder to tell unreadable security
+// from an unreadable folder.
 func (c *Client) GetFolder(ctx context.Context, folderID string, expand ...string) (*ClmFolder, annotations.Annotations, error) {
-	folder, anno, err := c.getFolder(ctx, folderID, false, expand...)
-	if err != nil {
-		return nil, anno, clmNotFoundAsPermissionDenied(err, "CLM folder returned not found")
-	}
-	return folder, anno, nil
+	return c.getFolder(ctx, folderID, false, expand...)
 }
 
-// GetFolderFresh is GetFolder without the shared HTTP GET cache, and its 404 stays NotFound.
-// Grant/Revoke use it because PatchFolderSecurity leaves a cached GetFolder response stale.
+// GetFolderFresh is GetFolder without the shared HTTP GET cache.
+// Grant/Revoke use it because PatchFolderSecurity leaves a cached GetFolder response stale, and
+// folder Grants uses it to re-read a folder after a 404.
 func (c *Client) GetFolderFresh(ctx context.Context, folderID string, expand ...string) (*ClmFolder, annotations.Annotations, error) {
 	return c.getFolder(ctx, folderID, true, expand...)
 }
@@ -796,7 +787,10 @@ func (c *Client) ListMembers(ctx context.Context, options PageOptions) ([]ClmMem
 	var page ClmMemberPage
 	anno, err := c.doClmRequest(ctx, http.MethodGet, listURL, nil, &page)
 	if err != nil {
-		err = clmNotFoundAsPermissionDenied(err, "CLM members list returned not found")
+		// Fail on a 404 rather than return NotFound, which the SDK treats as a warning and stops listing.
+		if status.Code(err) == codes.NotFound {
+			err = uhttp.WrapErrors(codes.PermissionDenied, "CLM members list returned not found", err)
+		}
 		return nil, "", nil, fmt.Errorf("failed to list CLM members: %w", err)
 	}
 

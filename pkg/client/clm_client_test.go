@@ -275,6 +275,35 @@ func TestSearchFolders_EmptyPageBelowTotalFails(t *testing.T) {
 	})
 }
 
+// A Total below the folders served is ignored while CLM keeps sending Next, so every folder comes back.
+func TestSearchFolders_NextPastTotalKeepsPaging(t *testing.T) {
+	const pageSize = 60
+	srv, clmClient := clmtest.NewServer(t)
+	srv.SeedFolderTree()
+	srv.SetFolderSearchTotalOverride(pageSize)
+	ctx := context.Background()
+
+	var gotIDs []string
+	pageToken := ""
+	for i := 0; i < 10; i++ { // safety bound for the test loop itself
+		folders, next, _, err := clmClient.SearchFolders(ctx, srv.FolderHref("folder-agreements"), client.PageOptions{PageSize: pageSize, PageToken: pageToken})
+		if err != nil {
+			t.Fatalf("SearchFolders page %d: %v", i, err)
+		}
+		for _, folder := range folders {
+			gotIDs = append(gotIDs, client.IDFromHref(folder.Href))
+		}
+		if next == "" {
+			break
+		}
+		pageToken = next
+	}
+
+	if wantIDs := agreementsSearchOrder(); !slices.Equal(gotIDs, wantIDs) {
+		t.Fatalf("expected the %d folders under folder-agreements, got %d: %v", len(wantIDs), len(gotIDs), gotIDs)
+	}
+}
+
 // A continuation token without the task's Result href would make the next call re-POST the search
 // and restart at page 1, so SearchFolders fails instead.
 func TestSearchFolders_ContinuationNeedsResultHref(t *testing.T) {
@@ -369,13 +398,13 @@ func TestFindSystemFolder_NotFoundFails(t *testing.T) {
 	}
 }
 
-// GetFolder serves sync, so its 404 fails the sync; GetFolderFresh serves provisioning and keeps NotFound.
-func TestGetFolder_NotFoundIsPermissionDenied(t *testing.T) {
+// A 404 from GetFolder and GetFolderFresh stays NotFound.
+func TestGetFolder_NotFoundStaysNotFound(t *testing.T) {
 	_, clmClient := clmtest.NewServer(t)
 
 	_, _, err := clmClient.GetFolder(context.Background(), "folder-does-not-exist", "Security")
-	if status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("expected GetFolder to return PermissionDenied, got %v", err)
+	if status.Code(err) != codes.NotFound {
+		t.Fatalf("expected GetFolder to return NotFound, got %v", err)
 	}
 
 	_, _, err = clmClient.GetFolderFresh(context.Background(), "folder-does-not-exist", "Security")

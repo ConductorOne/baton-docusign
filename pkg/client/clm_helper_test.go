@@ -179,6 +179,32 @@ func TestClmFolderSearchEndedEarly(t *testing.T) {
 	}
 }
 
+// A Total the page's Next link contradicts is dropped, so the search keeps paging.
+func TestClmFolderSearchTotal(t *testing.T) {
+	tests := []struct {
+		name      string
+		offset    int
+		itemCount int
+		hasNext   bool
+		total     int
+		want      int
+	}{
+		{"next at a capped total", 900, 100, true, 1000, 0},
+		{"no next keeps total", 900, 100, false, 1000, 1000},
+		{"next below total keeps total", 0, 100, true, 1000, 1000},
+		{"next past total with a partial page", 1000, 50, true, 1000, 0},
+		{"empty scope", 0, 0, false, 0, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := clmFolderSearchTotal(clmRequestedPage{Offset: tt.offset, PageSize: 100}, tt.itemCount, tt.hasNext, tt.total)
+			if got != tt.want {
+				t.Errorf("expected total %d, got %d", tt.want, got)
+			}
+		})
+	}
+}
+
 // The CLM discovery response schema isn't documented, so the base URL is read from any recognized
 // field name, and a response without one fails instead of resolving to an empty URL.
 func TestClmExtractBaseURLField_FindsRecognizedFieldRegardlessOfShape(t *testing.T) {

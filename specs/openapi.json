@@ -1296,7 +1296,7 @@
           "CLM Folders"
         ],
         "summary": "Get a folder with its explicit security",
-        "description": "Client.GetFolder and Client.GetFolderFresh (the latter bypasses the HTTP GET cache; used before every security write). The client always sends expand=Security, which adds the explicit, non-inherited Security entries to the response. GetFolder, used by the sync, re-wraps a 404 as PermissionDenied so the sync fails; GetFolderFresh keeps it as NotFound.",
+        "description": "Client.GetFolder and Client.GetFolderFresh (the latter bypasses the HTTP GET cache; used before every security write and for the sync's re-read after a 404). The client sends expand=Security, which adds the explicit, non-inherited Security entries to the response, except for the sync's re-read after a 404. A 404 stays NotFound for both. During a sync, a 404 with expand=Security is followed by a GetFolderFresh of the folder without expand: a second 404 skips the folder's grants with a warning, and any other result fails the sync (a 200 means the folder exists but its security can't be read).",
         "parameters": [
           {
             "$ref": "#/components/parameters/ClmAccountId"
@@ -1384,7 +1384,7 @@
           "CLM Folder Search Tasks"
         ],
         "summary": "Create a folder search task",
-        "description": "Client.SearchFolders, first page of a scope. Searches the folders under the scope folder (InFolder), subfolders included and trashed folders excluded. The task resolves inline or stays Processing, in which case the client polls the task Href, up to 30 polls 2 seconds apart; it fails the sync on a Failure status, a missing Result, a task that does not finish, or a page with no folders while Total says more remain. The client sends the paging parameters on this call too (the vendor reference lists none for it); if the response echoes a smaller Result.Limit, that becomes the page size. A 404 fails the sync.",
+        "description": "Client.SearchFolders, first page of a scope. Searches the folders under the scope folder (InFolder), subfolders included and trashed folders excluded. The task resolves inline or stays Processing, in which case the client polls the task Href, up to 30 polls 2 seconds apart; it fails the sync on a Failure status, a missing Result, a task that does not finish, or a page with no folders while Total says more remain. The client sends the paging parameters on this call too (the vendor reference lists none for it); if the response echoes a smaller Result.Limit, that becomes the page size. A Total that CLM contradicts with a Next link is ignored, so the search keeps paging. A 404 fails the sync.",
         "parameters": [
           {
             "$ref": "#/components/parameters/ClmAccountId"
@@ -1532,7 +1532,7 @@
           "CLM Folder Search Tasks"
         ],
         "summary": "Get a page of folder search results",
-        "description": "Client.getClmFolderSearchResultPage, for every page after the first. Continuation pages do not re-POST: the page token carries the task's Result Href, and the client requests that Href, validated like the task Href, with the next pageSortParams.offset and limit. A 404 fails the sync, and so does a page with no folders while Total says more remain.",
+        "description": "Client.getClmFolderSearchResultPage, for every page after the first. Continuation pages do not re-POST: the page token carries the task's Result Href, and the client requests that Href, validated like the task Href, with the next pageSortParams.offset and limit. A 404 fails the sync, and so does a page with no folders while Total says more remain. A Total that CLM contradicts with a Next link is ignored, so the search keeps paging.",
         "parameters": [
           {
             "$ref": "#/components/parameters/ClmAccountId"
@@ -1582,7 +1582,7 @@
             "limit": "pageSortParams.limit"
           },
           "nextOffsetFrom": "requested offset + number of items returned",
-          "terminatesWhen": "no items returned, or offset + items >= Total when Total > 0, or a short page with an empty Next while Total does not indicate more; Next is only tested for non-empty, never followed"
+          "terminatesWhen": "no items returned, or offset + items >= Total when Total > 0, or a short page with an empty Next while Total does not indicate more; Next is only tested for non-empty, never followed. A Total contradicted by a Next link is ignored for that page, so paging continues; with no Total, the search fails after 1000 pages"
         },
         "x-source": {
           "accessed": "2026-12-11",

@@ -27,8 +27,18 @@ func (s *Server) handleGetFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	expandsSecurity := r.URL.Query().Get("expand") == "Security"
+	if expandsSecurity && s.securityNotFoundFolderIDs[id] {
+		writeNotFound(w)
+		return
+	}
+	if !expandsSecurity && s.plainReadFailsFolderIDs[id] {
+		writeClmError(w, http.StatusInternalServerError, 0, "forced plain folder read failure")
+		return
+	}
+
 	out := *f
-	if r.URL.Query().Get("expand") != "Security" {
+	if !expandsSecurity {
 		out.Security = client.ClmFolderSecurity{}
 	}
 	writeJSON(w, out)
@@ -94,6 +104,10 @@ func (s *Server) isUnderTrash(folderID string) bool {
 // are summaries; Security only comes via ?expand on Get, mirroring the real API. Caller holds s.mu.
 func (s *Server) folderSearchResults(r *http.Request, taskID string) client.ClmFolderPage {
 	page, meta := pageSlice(r, s.folderSearchTasks[taskID])
+	// Next depends on the folders matched, not on an overridden Total.
+	if nextOffset := meta.Offset + len(page); nextOffset < len(s.folderSearchTasks[taskID]) {
+		meta.Next = fmt.Sprintf("%s/v2/%s/foldersearchtasks/%s/result?pageSortParams.offset=%d", s.baseURL, AccountID, taskID, nextOffset)
+	}
 	if s.folderSearchTotalOverride > 0 {
 		meta.Total = s.folderSearchTotalOverride
 	}
