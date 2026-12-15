@@ -412,6 +412,54 @@ func TestClmFolderBuilder_Grants_ShippedRolesWithoutStoredRoles(t *testing.T) {
 	}
 }
 
+// A folder CLM no longer knows answers 404 on the re-read too, so Grants returns NotFound and the SDK skips it.
+func TestClmFolderBuilder_Grants_DeletedFolderIsNotFound(t *testing.T) {
+	_, c := clmtest.NewServer(t)
+	builder := newClmFolderBuilder(c, true)
+
+	folderResource, err := rs.NewResource("Gone", clmFolderResourceType, "folder-gone")
+	if err != nil {
+		t.Fatalf("NewResource: %v", err)
+	}
+
+	if _, _, err := builder.Grants(context.Background(), folderResource, rs.SyncOpAttrs{}); status.Code(err) != codes.NotFound {
+		t.Fatalf("expected NotFound for a deleted folder, got %v", err)
+	}
+}
+
+// A folder that reads fine without Security but 404s with it fails the sync instead of being skipped.
+func TestClmFolderBuilder_Grants_UnreadableSecurityFails(t *testing.T) {
+	srv, c := clmtest.NewServer(t)
+	srv.SetFolderSecurityNotFound("folder-contracts")
+	builder := newClmFolderBuilder(c, true)
+
+	folderResource, err := rs.NewResource("Contracts", clmFolderResourceType, "folder-contracts")
+	if err != nil {
+		t.Fatalf("NewResource: %v", err)
+	}
+
+	if _, _, err := builder.Grants(context.Background(), folderResource, rs.SyncOpAttrs{}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("expected PermissionDenied for a folder whose security can't be read, got %v", err)
+	}
+}
+
+// A failing re-read returns its own error instead of the first 404, so a transient error never skips grants silently.
+func TestClmFolderBuilder_Grants_ReReadErrorIsReturned(t *testing.T) {
+	srv, c := clmtest.NewServer(t)
+	srv.SetFolderSecurityNotFound("folder-contracts")
+	srv.SetFolderPlainReadFails("folder-contracts")
+	builder := newClmFolderBuilder(c, true)
+
+	folderResource, err := rs.NewResource("Contracts", clmFolderResourceType, "folder-contracts")
+	if err != nil {
+		t.Fatalf("NewResource: %v", err)
+	}
+
+	if _, _, err := builder.Grants(context.Background(), folderResource, rs.SyncOpAttrs{}); status.Code(err) != codes.Unavailable {
+		t.Fatalf("expected the re-read's Unavailable error, got %v", err)
+	}
+}
+
 func TestClmFolderBuilder_Grants_PropagatesSessionReadError(t *testing.T) {
 	_, c := clmtest.NewServer(t)
 	b := newClmFolderBuilder(c, true)

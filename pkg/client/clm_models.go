@@ -410,13 +410,11 @@ type ClmChangeSecurityTaskFolder struct {
 	Security ClmFolderSecurityWrite `json:"Security"`
 }
 
-// ClmFolderSecurityWrite is the plain-list (non-paginated) shape of ClmFolderSecurity
-// used on writes — a write payload has no First/Href/Last/Limit/Next/Offset/Previous/
-// Total metadata to send, mirroring ClmGroupList's precedent for the same reason on
-// member-groups writes. Grant/Revoke always populate all three fields with the
-// folder's complete current security (see clm_folders.go's clmFolderSecurityToWrite),
-// not just the one changed entry: ChangeSecurityTasks' merge-vs-replace semantics for
-// Security are undocumented, and sending the complete state is correct either way.
+// ClmFolderSecurityWrite is ClmFolderSecurity as sent on writes. Grant/Revoke always
+// populate all three fields with the folder's complete current security (see
+// clm_folders.go's clmFolderSecurityToWrite), not just the one changed entry:
+// ChangeSecurityTasks' merge-vs-replace semantics for Security are undocumented, and
+// sending the complete state is correct either way.
 //
 // Entries serialize via ClmGroupSecurityEntry/ClmUserSecurityEntry's MarshalJSON, so a
 // write sends the same {Item: {...}, AccessType} shape the read side decodes. It is sent
