@@ -133,6 +133,10 @@ type Server struct {
 
 	forcedSystemFolderErrors map[string]forcedClmError // system folder type -> forced GET .../folders/type error, for tests
 
+	securityNotFoundFolderIDs map[string]bool // folder IDs whose GET with expand=Security answers 404, for tests
+
+	plainReadFailsFolderIDs map[string]bool // folder IDs whose GET without expand answers 500, for tests
+
 	lastPatchedMemberGroupHrefs map[string][]string // memberID -> the raw Href strings the last PATCH request body carried, for tests
 
 	nextChangeSecurityTaskID int // incrementing counter for mock ChangeSecurityTasks task IDs
@@ -151,7 +155,7 @@ type Server struct {
 	// each poll.
 	pendingChangeSecurityPolls int
 
-	// changeSecurityTaskHrefOverride, when non-empty, replaces the Href on the next
+	// changeSecurityTaskHrefOverride, when non-empty, replaces the Href on every create (POST)
 	// change-security task response — see SetChangeSecurityTaskHrefOverride.
 	changeSecurityTaskHrefOverride string
 }
@@ -196,6 +200,20 @@ func (s *Server) ForceSystemFolderError(systemFolderType string, status int, err
 	s.forcedSystemFolderErrors[systemFolderType] = forcedClmError{status: status, errorCode: errorCode}
 }
 
+// SetFolderSecurityNotFound makes GET .../folders/{id} answer 404 for this folderID when it expands Security.
+func (s *Server) SetFolderSecurityNotFound(folderID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.securityNotFoundFolderIDs[folderID] = true
+}
+
+// SetFolderPlainReadFails makes GET .../folders/{id} answer 500 for this folderID when it does not expand Security.
+func (s *Server) SetFolderPlainReadFails(folderID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.plainReadFailsFolderIDs[folderID] = true
+}
+
 // SetPendingFolderSearchPolls makes the next folder search task created by this server
 // require n polls of GET .../foldersearchtasks/{id} before resolving to "Success" —
 // exercises SearchFolders' awaitClmFolderSearchTask polling loop.
@@ -205,8 +223,8 @@ func (s *Server) SetPendingFolderSearchPolls(n int) {
 	s.pendingFolderSearchPolls = n
 }
 
-// SetFolderSearchTaskHrefOverride makes every folder search task response carry the
-// given Href instead of this server's own — used to pin the client's host-validation
+// SetFolderSearchTaskHrefOverride makes every create (POST) folder search task response carry
+// the given Href instead of this server's own — used to pin the client's host-validation
 // guard (Client.validateClmURL) against a task Href pointing at an unexpected host.
 func (s *Server) SetFolderSearchTaskHrefOverride(href string) {
 	s.mu.Lock()
@@ -214,8 +232,8 @@ func (s *Server) SetFolderSearchTaskHrefOverride(href string) {
 	s.folderSearchTaskHrefOverride = href
 }
 
-// SetOmitFolderSearchResultHref makes every successful FolderSearchTasks response
-// leave Result.Href empty while more pages remain. Used to pin SearchFolders' guard
+// SetOmitFolderSearchResultHref makes every successful create (POST) folder search task
+// response leave Result.Href empty while more pages remain. Used to pin SearchFolders' guard
 // against minting a continuation token that would re-POST a new search.
 func (s *Server) SetOmitFolderSearchResultHref(omit bool) {
 	s.mu.Lock()
@@ -223,8 +241,7 @@ func (s *Server) SetOmitFolderSearchResultHref(omit bool) {
 	s.omitFolderSearchResultHref = omit
 }
 
-// SetFolderSearchTotalOverride makes every folder search page report this Total instead of the real
-// match count when it is above zero, so a page can hold fewer folders than Total says remain.
+// SetFolderSearchTotalOverride makes every folder search response report this Total instead of the real count.
 func (s *Server) SetFolderSearchTotalOverride(total int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -239,8 +256,8 @@ func (s *Server) FolderSearchRequestBodies() []map[string]any {
 	return slices.Clone(s.folderSearchRequestBodies)
 }
 
-// SetChangeSecurityTaskHrefOverride makes every change-security task response carry
-// the given Href instead of this server's own — used to pin the client's host-validation
+// SetChangeSecurityTaskHrefOverride makes every create (POST) change-security task response
+// carry the given Href instead of this server's own — used to pin the client's host-validation
 // guard (Client.validateClmURL) against a task Href pointing at an unexpected host.
 func (s *Server) SetChangeSecurityTaskHrefOverride(href string) {
 	s.mu.Lock()
@@ -481,6 +498,8 @@ func newState() *Server {
 		forcedFolderSearchErrors:         make(map[string]forcedClmError),
 		folderSearchTasks:                make(map[string][]string),
 		forcedSystemFolderErrors:         make(map[string]forcedClmError),
+		securityNotFoundFolderIDs:        make(map[string]bool),
+		plainReadFailsFolderIDs:          make(map[string]bool),
 		groups:                           make(map[string]*client.ClmGroup),
 		groupMembers:                     make(map[string][]string),
 		members:                          make(map[string]*client.ClmMember),

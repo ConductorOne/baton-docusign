@@ -132,3 +132,12 @@ func clmFolderSearchEndedEarly(requested clmRequestedPage, itemCount int, total 
 	}
 	return nil
 }
+
+// clmFolderSearchTotal drops a Total that CLM contradicts with a Next link, so the search keeps
+// paging instead of ending at a capped Total.
+func clmFolderSearchTotal(requested clmRequestedPage, itemCount int, hasNext bool, total int) int {
+	if hasNext && requested.Offset+itemCount >= total {
+		return 0
+	}
+	return total
+}
