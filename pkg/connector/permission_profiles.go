@@ -46,7 +46,7 @@ func (p *permissionProfilesBuilder) List(ctx context.Context, _ *v2.ResourceId, 
 
 	permissionProfiles, newAnnos, err := p.client.GetPermissionProfiles(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("baton-docusign: listing permission profiles: %w", err)
 	}
 
 	for _, newAnnotation := range newAnnos {
@@ -98,7 +98,7 @@ func (p *permissionProfilesBuilder) Grant(ctx context.Context, principal *v2.Res
 
 	annos, err := p.client.UpdateUserProfile(ctx, userID, request)
 	if err != nil {
-		return nil, annos, fmt.Errorf("failed to grant permission profile: %w", err)
+		return nil, annos, fmt.Errorf("baton-docusign: failed to grant permission profile: %w", err)
 	}
 
 	return nil, annos, nil
@@ -116,7 +116,7 @@ func (p *permissionProfilesBuilder) Revoke(ctx context.Context, grantObj *v2.Gra
 	// Get the default "DocuSign Viewer" permission profile ID.
 	permissionProfiles, profileAnnos, err := p.client.GetPermissionProfiles(ctx)
 	if err != nil {
-		return profileAnnos, fmt.Errorf("failed to get permission profiles: %w", err)
+		return profileAnnos, fmt.Errorf("baton-docusign: failed to get permission profiles: %w", err)
 	}
 
 	// DocuSign does not enforce unique permission profile names, so more than one profile
@@ -152,7 +152,7 @@ func (p *permissionProfilesBuilder) Revoke(ctx context.Context, grantObj *v2.Gra
 	// Get current user details to check their current permission profile.
 	userDetail, userAnnos, err := p.client.GetUserDetails(ctx, userID)
 	if err != nil {
-		return userAnnos, fmt.Errorf("failed to get user details: %w", err)
+		return userAnnos, fmt.Errorf("baton-docusign: failed to get user details: %w", err)
 	}
 
 	// If the user already has the default "DocuSign Viewer" profile,
@@ -167,7 +167,7 @@ func (p *permissionProfilesBuilder) Revoke(ctx context.Context, grantObj *v2.Gra
 
 	annos, err := p.client.UpdateUserProfile(ctx, userID, request)
 	if err != nil {
-		return annos, fmt.Errorf("failed to assign default permission profile: %w", err)
+		return annos, fmt.Errorf("baton-docusign: failed to assign default permission profile: %w", err)
 	}
 
 	return annos, nil

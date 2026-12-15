@@ -14,6 +14,7 @@ import (
 	"github.com/conductorone/baton-sdk/pkg/types/grant"
 	rs "github.com/conductorone/baton-sdk/pkg/types/resource"
 	"github.com/conductorone/baton-sdk/pkg/types/sessions"
+	"github.com/conductorone/baton-sdk/pkg/uhttp"
 	"github.com/grpc-ecosystem/go-grpc-middleware/logging/zap/ctxzap"
 	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
@@ -73,7 +74,8 @@ func (f *clmFolderBuilder) ResourceType(_ context.Context) *v2.ResourceType {
 	return clmFolderResourceType
 }
 
-// clmSystemFolderTypes are the system folder types that can sit outside the root folder's tree.
+// clmSystemFolderTypes are searched as their own scopes because they can sit outside the root
+// folder's tree; one that sits inside it has its subtree listed more than once.
 var clmSystemFolderTypes = []string{"home", "other sources", "salesforce"}
 
 // List returns the root and system folders on the first call, then one page of a search scope's
@@ -121,14 +123,14 @@ func (f *clmFolderBuilder) List(ctx context.Context, _ *v2.ResourceId, attr rs.S
 		}
 		nextPageToken, err := bag.Marshal()
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, fmt.Errorf("baton-docusign: listing CLM folders: %w", err)
 		}
 		return topLevelResources, &rs.SyncOpResults{Annotations: annos, NextPageToken: nextPageToken}, nil
 	}
 
 	bag, pageToken, err := parsePageToken(attr.PageToken.Token, &v2.ResourceId{ResourceType: clmFolderResourceType.Id})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("baton-docusign: listing CLM folders: %w", err)
 	}
 
 	folders, nextPageToken, annos, err := f.client.SearchFolders(ctx, bag.ResourceID(), client.PageOptions{
@@ -150,7 +152,7 @@ func (f *clmFolderBuilder) List(ctx context.Context, _ *v2.ResourceId, attr rs.S
 
 	outToken, err := bag.NextToken(nextPageToken)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("baton-docusign: listing CLM folders: %w", err)
 	}
 
 	return resources, &rs.SyncOpResults{
@@ -189,6 +191,17 @@ func (f *clmFolderBuilder) StaticEntitlements(_ context.Context, _ rs.SyncOpAttr
 // when clm_role isn't synced, or when the role is neither shipped nor recorded by its List.
 func (f *clmFolderBuilder) Grants(ctx context.Context, folderResource *v2.Resource, attr rs.SyncOpAttrs) ([]*v2.Grant, *rs.SyncOpResults, error) {
 	folder, annos, err := f.client.GetFolder(ctx, folderResource.Id.Resource, "Security")
+	if status.Code(err) == codes.NotFound {
+		// CLM answers 404 for a missing folder and for one the caller can't see; a plain read tells a
+		// folder gone mid-sync (skipped) from one whose security can't be read (fails the sync).
+		_, _, plainErr := f.client.GetFolderFresh(ctx, folderResource.Id.Resource)
+		switch {
+		case plainErr == nil:
+			err = uhttp.WrapErrors(codes.PermissionDenied, "CLM folder is readable but its security returned not found", err)
+		case status.Code(plainErr) != codes.NotFound:
+			err = plainErr
+		}
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("baton-docusign: getting security for CLM folder %s: %w", folderResource.Id.Resource, err)
 	}
@@ -386,10 +399,9 @@ func (f *clmFolderBuilder) Grant(ctx context.Context, principal *v2.Resource, en
 	return nil, patchAnnos, nil
 }
 
-// clmFolderSecurityToWrite converts a folder's read-side security state (paginated
-// per-collection, see ClmFolderSecurity) into the plain-list shape Grant/Revoke send
-// back to PatchFolderSecurity, taking a defensive copy of each collection so callers
-// can mutate the result without aliasing the original read.
+// clmFolderSecurityToWrite converts a folder's read-side security (see ClmFolderSecurity)
+// into the shape Grant/Revoke send back to PatchFolderSecurity, taking a defensive copy of
+// each collection so callers can mutate the result without aliasing the original read.
 func clmFolderSecurityToWrite(sec client.ClmFolderSecurity) client.ClmFolderSecurityWrite {
 	groups := make([]client.ClmGroupSecurityEntry, len(sec.Groups))
 	copy(groups, sec.Groups)
