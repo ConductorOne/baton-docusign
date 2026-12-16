@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -85,8 +84,7 @@ func TestClmFolderBuilder_List_FailsWhenClmUnavailable(t *testing.T) {
 	}
 }
 
-// The first call emits the root folder alone when the account has no other system folder; the
-// folders under it come from the following calls.
+// The first call emits the root folder alone; the folders under it come from the following calls.
 func TestClmFolderBuilder_List(t *testing.T) {
 	_, clmClient := clmtest.NewServer(t)
 	folderBuilder := newClmFolderBuilder(clmClient, true)
@@ -135,74 +133,7 @@ func TestClmFolderBuilder_List_ReturnsSearchErrors(t *testing.T) {
 	}
 }
 
-// A system folder whose lookup answers 400, 403 or 404 is skipped, whatever the CLM ErrorCode;
-// the root and the other system folders are still emitted and searched.
-func TestClmFolderBuilder_List_SkipsSystemFolderWhoseLookupIsRejected(t *testing.T) {
-	tests := []struct {
-		name       string
-		httpStatus int
-		errorCode  int
-	}{
-		{"404 with ErrorCode 108", http.StatusNotFound, 108},
-		{"404 with another ErrorCode", http.StatusNotFound, 104},
-		{"404 without ErrorCode", http.StatusNotFound, 0},
-		{"403", http.StatusForbidden, 0},
-		{"400", http.StatusBadRequest, 0},
-	}
-	for _, testCase := range tests {
-		t.Run(testCase.name, func(t *testing.T) {
-			srv, clmClient := clmtest.NewServer(t)
-			srv.SeedFolderTree()
-			srv.ForceSystemFolderError("home", testCase.httpStatus, testCase.errorCode)
-			folderBuilder := newClmFolderBuilder(clmClient, true)
-
-			topLevelFolders, _, err := folderBuilder.List(context.Background(), nil, rs.SyncOpAttrs{})
-			if err != nil {
-				t.Fatalf("List(first call): %v", err)
-			}
-			var gotIDs []string
-			for _, folderResource := range topLevelFolders {
-				gotIDs = append(gotIDs, folderResource.Id.Resource)
-			}
-			if wantIDs := []string{"folder-root", "folder-other-sources", "folder-salesforce"}; !slices.Equal(gotIDs, wantIDs) {
-				t.Errorf("top-level folders = %v, want %v", gotIDs, wantIDs)
-			}
-
-			listAllClmFolders(t, folderBuilder)
-			var scopeHrefs []string
-			for _, requestBody := range srv.FolderSearchRequestBodies() {
-				inFolder, ok := requestBody["InFolder"].(map[string]any)
-				if !ok {
-					t.Fatalf("search request without an InFolder object: %v", requestBody)
-				}
-				scopeHrefs = append(scopeHrefs, fmt.Sprint(inFolder["Href"]))
-			}
-			wantScopeHrefs := []string{srv.FolderHref("folder-root"), srv.FolderHref("folder-other-sources"), srv.FolderHref("folder-salesforce")}
-			if !slices.Equal(scopeHrefs, wantScopeHrefs) {
-				t.Errorf("searched scopes = %v, want %v", scopeHrefs, wantScopeHrefs)
-			}
-		})
-	}
-}
-
-// A system folder lookup that fails with a retryable server error fails List instead of skipping the folder.
-func TestClmFolderBuilder_List_SystemFolderServerErrorFailsSync(t *testing.T) {
-	for _, httpStatus := range []int{http.StatusInternalServerError, http.StatusServiceUnavailable} {
-		t.Run(http.StatusText(httpStatus), func(t *testing.T) {
-			srv, clmClient := clmtest.NewServer(t)
-			srv.SeedFolderTree()
-			srv.ForceSystemFolderError("home", httpStatus, 0)
-			folderBuilder := newClmFolderBuilder(clmClient, true)
-
-			_, _, err := folderBuilder.List(context.Background(), nil, rs.SyncOpAttrs{})
-			if status.Code(err) != codes.Unavailable {
-				t.Fatalf("expected Unavailable for a system folder lookup answering %d, got %v", httpStatus, err)
-			}
-		})
-	}
-}
-
-// A root folder lookup that answers 404 fails List instead of being skipped like a system folder.
+// A root folder lookup that answers 404 fails List.
 func TestClmFolderBuilder_List_RootFolderNotFoundFailsSync(t *testing.T) {
 	srv, clmClient := clmtest.NewServer(t)
 	srv.SeedFolderTree()
@@ -240,24 +171,22 @@ func listAllClmFolders(t *testing.T, folderBuilder *clmFolderBuilder) ([]*v2.Res
 	return nil, 0
 }
 
-// The first call emits the root and every system folder, none with a parent or a ChildResourceType;
-// each of them is then searched once, root first, even where one sits inside another's tree.
-func TestClmFolderBuilder_List_EmitsSystemFoldersWithoutParents(t *testing.T) {
+// listAllClmFolders over the seeded tree: the root's search returns 347 folders (every folder under it
+// except the 2 under Trash; Home's tree is not under it), so List emits 348 folders in 1 + 4 calls: the
+// first call, then 100-folder pages.
+func TestClmFolderBuilder_List_SearchesRootFolder(t *testing.T) {
 	srv, clmClient := clmtest.NewServer(t)
 	srv.SeedFolderTree()
-	folderBuilder := newClmFolderBuilder(clmClient, true)
 
-	topLevelFolders, syncResults, err := folderBuilder.List(context.Background(), nil, rs.SyncOpAttrs{})
-	if err != nil {
-		t.Fatalf("List(first call): %v", err)
-	}
-	if syncResults.NextPageToken == "" {
-		t.Fatal("expected a token for the searches still to run")
+	emitted, calls := listAllClmFolders(t, newClmFolderBuilder(clmClient, true))
+
+	if calls != 5 {
+		t.Errorf("expected 5 List calls, got %d", calls)
 	}
 
-	var gotIDs []string
-	for _, folderResource := range topLevelFolders {
-		gotIDs = append(gotIDs, folderResource.Id.Resource)
+	timesEmitted := map[string]int{}
+	for _, folderResource := range emitted {
+		timesEmitted[folderResource.Id.Resource]++
 		if folderResource.ParentResourceId != nil {
 			t.Errorf("folder %s: expected no parent, got %v", folderResource.Id.Resource, folderResource.ParentResourceId)
 		}
@@ -267,56 +196,34 @@ func TestClmFolderBuilder_List_EmitsSystemFoldersWithoutParents(t *testing.T) {
 			t.Errorf("folder %s: expected no ChildResourceType annotation (picked %v, err %v)", folderResource.Id.Resource, hasChild, err)
 		}
 	}
-	wantIDs := []string{"folder-root", "folder-home", "folder-other-sources", "folder-salesforce"}
-	if !slices.Equal(gotIDs, wantIDs) {
-		t.Errorf("top-level folders = %v, want %v", gotIDs, wantIDs)
+	for folderID, count := range timesEmitted {
+		if count != 1 {
+			t.Errorf("expected %s emitted once, got %d", folderID, count)
+		}
 	}
-}
-
-// listAllClmFolders over the seeded tree: the root's search returns 347 folders (every folder under it
-// except the 2 under Trash, Home's tree not being under it), Other Sources' 61, Salesforce's 60, Home's 3.
-// That is 1 + 4 + 1 + 1 + 1 calls: the first call, then 100-folder pages for the root and one page for
-// each other scope.
-func TestClmFolderBuilder_List_SearchesEachScope(t *testing.T) {
-	srv, clmClient := clmtest.NewServer(t)
-	srv.SeedFolderTree()
-
-	emitted, calls := listAllClmFolders(t, newClmFolderBuilder(clmClient, true))
-
-	if calls != 8 {
-		t.Errorf("expected 8 List calls, got %d", calls)
+	// 354 seeded folders less Home and its 3 children, and the 2 under Trash.
+	if len(timesEmitted) != 348 {
+		t.Errorf("expected 348 distinct folders, got %d", len(timesEmitted))
 	}
-
-	timesEmitted := map[string]int{}
-	for _, folderResource := range emitted {
-		timesEmitted[folderResource.Id.Resource]++
-	}
-	// Salesforce is emitted by the first call, the root's search and Other Sources' search; its own
-	// search skips it. Its children are in the root's, Other Sources' and its own.
-	if timesEmitted["folder-salesforce"] != 3 || timesEmitted["folder-salesforce-001"] != 3 {
-		t.Errorf("expected folder-salesforce and folder-salesforce-001 emitted 3 times each, got %d and %d", timesEmitted["folder-salesforce"], timesEmitted["folder-salesforce-001"])
-	}
-	// 354 seeded folders less the 2 under Trash.
-	if len(timesEmitted) != 352 {
-		t.Errorf("expected 352 distinct folders, got %d", len(timesEmitted))
-	}
-	for _, trashedID := range []string{"folder-trash-20261103", "folder-trash-old-contracts"} {
-		if timesEmitted[trashedID] != 0 {
-			t.Errorf("expected %s, under Trash, not to be emitted", trashedID)
+	for _, unreachedID := range []string{"folder-home", "folder-home-001", "folder-trash-20261103", "folder-trash-old-contracts"} {
+		if timesEmitted[unreachedID] != 0 {
+			t.Errorf("expected %s, outside the root's search, not to be emitted", unreachedID)
 		}
 	}
 
-	var scopeHrefs []string
-	for _, requestBody := range srv.FolderSearchRequestBodies() {
-		inFolder, ok := requestBody["InFolder"].(map[string]any)
-		if !ok {
-			t.Fatalf("search request without an InFolder object: %v", requestBody)
-		}
-		scopeHrefs = append(scopeHrefs, fmt.Sprint(inFolder["Href"]))
+	requestBodies := srv.FolderSearchRequestBodies()
+	if len(requestBodies) != 1 {
+		t.Fatalf("expected one folder search, got %d", len(requestBodies))
 	}
-	wantScopeHrefs := []string{srv.FolderHref("folder-root"), srv.FolderHref("folder-home"), srv.FolderHref("folder-other-sources"), srv.FolderHref("folder-salesforce")}
-	if !slices.Equal(scopeHrefs, wantScopeHrefs) {
-		t.Errorf("searched scopes = %v, want %v", scopeHrefs, wantScopeHrefs)
+	inFolder, ok := requestBodies[0]["InFolder"].(map[string]any)
+	if !ok {
+		t.Fatalf("search request without an InFolder object: %v", requestBodies[0])
+	}
+	if got, want := fmt.Sprint(inFolder["Href"]), srv.FolderHref("folder-root"); got != want {
+		t.Errorf("searched scope = %v, want %v", got, want)
+	}
+	if requestBodies[0]["IncludeSubFolders"] != true || requestBodies[0]["IsInTrash"] != false {
+		t.Errorf("expected IncludeSubFolders true and IsInTrash false, got %v", requestBodies[0])
 	}
 }
 

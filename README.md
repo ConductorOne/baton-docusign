@@ -188,25 +188,20 @@ treated as "this member has no workflow queues" and returns empty grants. To avo
 information, make sure the authenticated user has the CLM permissions required to view
 every member's workflow queues (task groups).
 
-**Folders.** The connector syncs the root folder and the `home`, `other sources` and `salesforce`
-system folders, if the account has them, and finds the folders below them with a CLM folder
-search, subfolders included. The connector relies on that search to return every folder below each
-of those folders. Folders sync as a flat list with no parent folder, and trashed folders are not
+**Folders.** The connector syncs the root folder and finds the folders below it with a CLM folder
+search, subfolders included. The connector relies on that search to return every folder below the
+root folder. Folders sync as a flat list with no parent folder, and trashed folders are not
 synced. Folder grants come from each folder's explicit security; access inherited
-from a parent folder does not appear as a grant. The authenticated user must be able to read all
-of those folders. A 404 from the root folder or from listing folders fails the sync. When reading
-a listed folder's security answers 404, the connector reads the folder again without its security:
-if that also answers 404, the folder's grants are skipped with a warning, the sync completes, and
-C1 removes that folder's grants until a later sync reads them (a credential that lost access looks
-the same as a deleted folder); if that read succeeds, the sync fails; if it returns any other error,
-the sync retries or fails. If CLM rejects a system folder lookup with a 4xx other
-than 401, 408, 409 or 429, the connector skips that system folder with a warning, and the folders
-below it sync only if they also sit under the root folder, so C1 removes the others until a later
-sync reads them; any other error is returned, so the sync retries or fails.
+from a parent folder does not appear as a grant. The authenticated user must be able to read every
+folder from the root folder down. A 404 from the root folder or from listing folders fails the sync.
+When reading a listed folder's security answers 404, the connector reads the folder again without
+its security: if that also answers 404, the folder's grants are skipped with a warning and C1
+removes them until a later sync reads them (a credential that lost access looks the same as a
+deleted folder; many such folders stop the sync instead); if that read succeeds, the sync fails; if
+it returns any other error, the sync retries or fails.
 
-Syncing folders costs about one CLM API call per folder (to read its security) plus one call per
-100 folders listed: at least 1,515 calls for 1,500 folders. Folders under a system folder that
-sits inside the root folder are listed more than once. CLM's
+Syncing folders costs about one CLM API call per folder (to read its security), one call per 100
+folders listed and one for the root folder: at least 1,516 calls for 1,500 folders. CLM's
 [documented limits](https://developers.docusign.com/docs/clm-api/clm101/rules-and-limits) are
 6,250 calls per 15-minute interval and an hourly cap, both per account, so the other CLM
 resource types and other CLM integrations on the account draw from the same budget. At that
