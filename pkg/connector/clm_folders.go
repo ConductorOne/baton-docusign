@@ -82,7 +82,7 @@ var clmSystemFolderTypes = []string{"home", "other sources", "salesforce"}
 // folders per call.
 func (f *clmFolderBuilder) List(ctx context.Context, _ *v2.ResourceId, attr rs.SyncOpAttrs) ([]*v2.Resource, *rs.SyncOpResults, error) {
 	if attr.PageToken.Token == "" {
-		rootFolder, annos, err := f.client.GetRootFolder(ctx)
+		rootFolder, annos, err := f.client.FindSystemFolder(ctx, "root")
 		if err != nil {
 			return nil, nil, fmt.Errorf("baton-docusign: listing CLM folders: %w", err)
 		}
@@ -97,11 +97,13 @@ func (f *clmFolderBuilder) List(ctx context.Context, _ *v2.ResourceId, attr rs.S
 		for _, systemFolderType := range clmSystemFolderTypes {
 			systemFolder, systemFolderAnnos, err := f.client.FindSystemFolder(ctx, systemFolderType)
 			if err != nil {
-				return nil, nil, fmt.Errorf("baton-docusign: listing CLM folders: %w", err)
-			}
-			if systemFolder == nil {
-				logClmSystemFolderNotPresent(ctx, systemFolderType)
-				continue
+				switch status.Code(err) {
+				case codes.InvalidArgument, codes.NotFound, codes.PermissionDenied:
+					logClmSystemFolderSkipped(ctx, systemFolderType, err)
+					continue
+				default:
+					return nil, nil, fmt.Errorf("baton-docusign: listing CLM folders: %w", err)
+				}
 			}
 			annos = systemFolderAnnos
 			systemFolderResource, err := parseIntoClmFolderResource(systemFolder)
@@ -192,14 +194,14 @@ func (f *clmFolderBuilder) StaticEntitlements(_ context.Context, _ rs.SyncOpAttr
 func (f *clmFolderBuilder) Grants(ctx context.Context, folderResource *v2.Resource, attr rs.SyncOpAttrs) ([]*v2.Grant, *rs.SyncOpResults, error) {
 	folder, annos, err := f.client.GetFolder(ctx, folderResource.Id.Resource, "Security")
 	if status.Code(err) == codes.NotFound {
-		// CLM answers 404 for a missing folder and for one the caller can't see; a plain read tells a
-		// folder gone mid-sync (skipped) from one whose security can't be read (fails the sync).
+		// CLM answers 404 for a missing folder and for one the caller can't see; a plain read tells a folder
+		// that is gone or no longer visible (skipped) from one whose security can't be read (fails the sync).
 		_, _, plainErr := f.client.GetFolderFresh(ctx, folderResource.Id.Resource)
 		switch {
 		case plainErr == nil:
 			err = uhttp.WrapErrors(codes.PermissionDenied, "CLM folder is readable but its security returned not found", err)
 		case status.Code(plainErr) != codes.NotFound:
-			err = plainErr
+			err = fmt.Errorf("security returned not found and re-reading the folder failed: %w", plainErr)
 		}
 	}
 	if err != nil {
