@@ -3,6 +3,7 @@ package client
 import (
 	"encoding/json"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -180,7 +181,7 @@ func TestClmFolderSearchEndedEarly(t *testing.T) {
 }
 
 // A Total the page's Next link contradicts is lifted past the next offset, so the search keeps paging
-// until the page cap; no Next, or no Total, leaves it alone.
+// until the page cap past Total, where it errors; no Next, or no Total, leaves it alone.
 func TestClmFolderSearchTotal(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -189,19 +190,23 @@ func TestClmFolderSearchTotal(t *testing.T) {
 		hasNext   bool
 		total     int
 		want      int
+		wantErr   bool
 	}{
-		{"next at a capped total", 900, 100, true, 1000, 1001},
-		{"no next keeps total", 900, 100, false, 1000, 1000},
-		{"next below total keeps total", 0, 100, true, 1000, 1000},
-		{"next past total with a partial page", 1000, 50, true, 1000, 1051},
-		{"next with no total stays 0", 0, 100, true, 0, 0},
-		{"next just inside the page cap past total", 99900, 100, true, 100, 100001},
-		{"next at the page cap past total drops it", 100000, 100, true, 100, 0},
-		{"empty scope", 0, 0, false, 0, 0},
+		{"next at a capped total", 900, 100, true, 1000, 1001, false},
+		{"no next keeps total", 900, 100, false, 1000, 1000, false},
+		{"next below total keeps total", 0, 100, true, 1000, 1000, false},
+		{"next past total with a partial page", 1000, 50, true, 1000, 1051, false},
+		{"next with no total stays 0", 0, 100, true, 0, 0, false},
+		{"next just inside the page cap past total", 99900, 100, true, 100, 100001, false},
+		{"next at the page cap past total errors", 100000, 100, true, 100, 0, true},
+		{"empty scope", 0, 0, false, 0, 0, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := clmFolderSearchTotal(clmRequestedPage{Offset: tt.offset, PageSize: 100}, tt.itemCount, tt.hasNext, tt.total)
+			got, err := clmFolderSearchTotal(clmRequestedPage{Offset: tt.offset, PageSize: 100}, tt.itemCount, tt.hasNext, tt.total)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("expected error %t, got %v", tt.wantErr, err)
+			}
 			if got != tt.want {
 				t.Errorf("expected total %d, got %d", tt.want, got)
 			}
@@ -210,12 +215,15 @@ func TestClmFolderSearchTotal(t *testing.T) {
 }
 
 // A search whose last page of a correct Total carries Next keeps paging, and ends there without it;
-// one that keeps sending Next to the page cap past Total fails.
+// one that keeps sending Next to the page cap past Total fails with its own error.
 func TestClmFolderSearchTotal_FeedsGetClmNextToken(t *testing.T) {
 	requested := clmRequestedPage{Offset: 99900, PageSize: 100}
 
 	t.Run("next at a correct total continues", func(t *testing.T) {
-		total := clmFolderSearchTotal(requested, 100, true, 100000)
+		total, err := clmFolderSearchTotal(requested, 100, true, 100000)
+		if err != nil {
+			t.Fatalf("clmFolderSearchTotal: %v", err)
+		}
 		got, err := getClmNextToken(requested, 100, true, total, "")
 		if err != nil {
 			t.Fatalf("getClmNextToken: %v", err)
@@ -226,7 +234,10 @@ func TestClmFolderSearchTotal_FeedsGetClmNextToken(t *testing.T) {
 	})
 
 	t.Run("no next at a correct total ends", func(t *testing.T) {
-		total := clmFolderSearchTotal(requested, 100, false, 100000)
+		total, err := clmFolderSearchTotal(requested, 100, false, 100000)
+		if err != nil {
+			t.Fatalf("clmFolderSearchTotal: %v", err)
+		}
 		got, err := getClmNextToken(requested, 100, false, total, "")
 		if err != nil {
 			t.Fatalf("getClmNextToken: %v", err)
@@ -238,9 +249,9 @@ func TestClmFolderSearchTotal_FeedsGetClmNextToken(t *testing.T) {
 
 	t.Run("next at the page cap past total fails", func(t *testing.T) {
 		farPast := clmRequestedPage{Offset: 100000, PageSize: 100}
-		total := clmFolderSearchTotal(farPast, 100, true, 100)
-		if _, err := getClmNextToken(farPast, 100, true, total, ""); err == nil {
-			t.Fatal("expected an error once the search pages maxClmListPages beyond Total, got nil")
+		_, err := clmFolderSearchTotal(farPast, 100, true, 100)
+		if err == nil || !strings.Contains(err.Error(), "kept sending Next") {
+			t.Fatalf("expected a kept-sending-Next error once the search pages maxClmListPages beyond Total, got %v", err)
 		}
 	})
 }

@@ -88,8 +88,8 @@ func decodeClmPageToken(token string) (*clmPageToken, error) {
 	return &pt, nil
 }
 
-// maxClmListPages caps the pages of a list with no Total, so an endpoint that ignores
-// pageSortParams.offset fails the sync instead of paginating forever.
+// maxClmListPages caps the pages of a list with no Total, and the pages a folder search may send
+// Next past its Total, so a list that never ends fails the sync instead of paginating forever.
 const maxClmListPages = 1000
 
 // getClmNextToken returns the token for the next page, or "" when listing is done. It stops on
@@ -134,14 +134,14 @@ func clmFolderSearchEndedEarly(requested clmRequestedPage, itemCount int, total 
 }
 
 // clmFolderSearchTotal lifts a Total that CLM contradicts with a Next link, for up to maxClmListPages
-// pages past it, then the search fails; a Total with no Next still ends the scope.
-func clmFolderSearchTotal(requested clmRequestedPage, itemCount int, hasNext bool, total int) int {
+// pages past it, then errors; a Total with no Next still ends the scope.
+func clmFolderSearchTotal(requested clmRequestedPage, itemCount int, hasNext bool, total int) (int, error) {
 	nextOffset := requested.Offset + itemCount
 	if total <= 0 || !hasNext || nextOffset < total {
-		return total
+		return total, nil
 	}
 	if nextOffset-total >= maxClmListPages*requested.PageSize {
-		return 0
+		return 0, fmt.Errorf("CLM folder search kept sending Next %d pages past Total %d", maxClmListPages, total)
 	}
-	return nextOffset + 1
+	return nextOffset + 1, nil
 }

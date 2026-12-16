@@ -45,7 +45,7 @@ func (s *Server) handleGetFolder(w http.ResponseWriter, r *http.Request) {
 }
 
 // Doc URL: https://developers.docusign.com/docs/clm-api/reference/objects/folders/getbysystemtype/
-// Resolves the type through systemFolderIDs; an unknown type is a 404 with ErrorCode 108.
+// Only the root type is seeded; any other type is a 404.
 func (s *Server) handleGetSystemFolder(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -59,7 +59,7 @@ func (s *Server) handleGetSystemFolder(w http.ResponseWriter, r *http.Request) {
 	folderID, ok := s.systemFolderIDs[systemFolderType]
 	systemFolder, found := s.folders[folderID]
 	if !ok || !found {
-		writeClmError(w, http.StatusNotFound, 108, "Invalid System Folder")
+		writeClmError(w, http.StatusNotFound, 0, "Invalid System Folder")
 		return
 	}
 

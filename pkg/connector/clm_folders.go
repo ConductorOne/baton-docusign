@@ -74,15 +74,10 @@ func (f *clmFolderBuilder) ResourceType(_ context.Context) *v2.ResourceType {
 	return clmFolderResourceType
 }
 
-// clmSystemFolderTypes are searched as their own scopes because they can sit outside the root
-// folder's tree; one that sits inside it has its subtree listed more than once.
-var clmSystemFolderTypes = []string{"home", "other sources", "salesforce"}
-
-// List returns the root and system folders on the first call, then one page of a search scope's
-// folders per call.
+// List returns the root folder on the first call, then one page of the root folder search per call.
 func (f *clmFolderBuilder) List(ctx context.Context, _ *v2.ResourceId, attr rs.SyncOpAttrs) ([]*v2.Resource, *rs.SyncOpResults, error) {
 	if attr.PageToken.Token == "" {
-		rootFolder, annos, err := f.client.FindSystemFolder(ctx, "root")
+		rootFolder, annos, err := f.client.GetRootFolder(ctx)
 		if err != nil {
 			return nil, nil, fmt.Errorf("baton-docusign: listing CLM folders: %w", err)
 		}
@@ -91,43 +86,13 @@ func (f *clmFolderBuilder) List(ctx context.Context, _ *v2.ResourceId, attr rs.S
 			return nil, nil, err
 		}
 
-		topLevelResources := []*v2.Resource{rootResource}
-		searchScopeHrefs := []string{rootFolder.Href}
-		emittedFolderIDs := map[string]bool{rootResource.Id.Resource: true}
-		for _, systemFolderType := range clmSystemFolderTypes {
-			systemFolder, systemFolderAnnos, err := f.client.FindSystemFolder(ctx, systemFolderType)
-			if err != nil {
-				switch status.Code(err) {
-				case codes.InvalidArgument, codes.NotFound, codes.PermissionDenied:
-					logClmSystemFolderSkipped(ctx, systemFolderType, err)
-					continue
-				default:
-					return nil, nil, fmt.Errorf("baton-docusign: listing CLM folders: %w", err)
-				}
-			}
-			annos = systemFolderAnnos
-			systemFolderResource, err := parseIntoClmFolderResource(systemFolder)
-			if err != nil {
-				return nil, nil, err
-			}
-			if emittedFolderIDs[systemFolderResource.Id.Resource] {
-				continue
-			}
-			emittedFolderIDs[systemFolderResource.Id.Resource] = true
-			topLevelResources = append(topLevelResources, systemFolderResource)
-			searchScopeHrefs = append(searchScopeHrefs, systemFolder.Href)
-		}
-
-		// Reversed so the root is searched first.
 		bag := &pagination.Bag{}
-		for _, scopeHref := range slices.Backward(searchScopeHrefs) {
-			bag.Push(pagination.PageState{ResourceTypeID: clmFolderResourceType.Id, ResourceID: scopeHref})
-		}
+		bag.Push(pagination.PageState{ResourceTypeID: clmFolderResourceType.Id, ResourceID: rootFolder.Href})
 		nextPageToken, err := bag.Marshal()
 		if err != nil {
 			return nil, nil, fmt.Errorf("baton-docusign: listing CLM folders: %w", err)
 		}
-		return topLevelResources, &rs.SyncOpResults{Annotations: annos, NextPageToken: nextPageToken}, nil
+		return []*v2.Resource{rootResource}, &rs.SyncOpResults{Annotations: annos, NextPageToken: nextPageToken}, nil
 	}
 
 	bag, pageToken, err := parsePageToken(attr.PageToken.Token, &v2.ResourceId{ResourceType: clmFolderResourceType.Id})

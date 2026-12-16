@@ -257,9 +257,3 @@ func logClmMemberHasNoWorkflowQueues(ctx context.Context, memberID string) {
 	ctxzap.Extract(ctx).Debug("baton-docusign: CLM returned Not Found (104) for member workflow queues, treating as none",
 		zap.String("member_id", memberID))
 }
-
-// logClmSystemFolderSkipped Warn-logs a system folder skipped because its lookup was rejected.
-func logClmSystemFolderSkipped(ctx context.Context, systemFolderType string, err error) {
-	ctxzap.Extract(ctx).Warn("baton-docusign: skipping CLM system folder, its lookup failed",
-		zap.String("system_folder_type", systemFolderType), zap.Error(err))
-}

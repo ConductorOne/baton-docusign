@@ -1214,12 +1214,12 @@
     },
     "/v2/{accountId}/folders/type": {
       "get": {
-        "operationId": "getClmSystemFolder",
+        "operationId": "getClmRootFolder",
         "tags": [
           "CLM Folders"
         ],
-        "summary": "Get a system folder",
-        "description": "Client.FindSystemFolder. With systemFolder=root, the first scope the folder search covers, any error fails the sync. With home, other sources or salesforce it returns any error. DocuSign documents only a 200 for this call; the connector skips a system folder whose lookup answers a 4xx other than 401, 408, 409 or 429 with a warning, and returns any other error, so the sync retries or fails. The connector emits each system folder with no parent and searches it as a scope of its own.",
+        "summary": "Get the root folder",
+        "description": "Client.GetRootFolder. Sends systemFolder=root; the root folder is the scope the folder search covers, and any error fails the sync. DocuSign documents only a 200 for this call.",
         "parameters": [
           {
             "$ref": "#/components/parameters/ClmAccountId"
@@ -1228,21 +1228,18 @@
             "name": "systemFolder",
             "in": "query",
             "required": true,
-            "description": "System folder type. The connector sends root, home, other sources or salesforce.",
+            "description": "System folder type. The connector sends root.",
             "schema": {
               "type": "string",
               "enum": [
-                "root",
-                "home",
-                "other sources",
-                "salesforce"
+                "root"
               ]
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "The requested system folder.",
+            "description": "The root folder.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1384,7 +1381,7 @@
           "CLM Folder Search Tasks"
         ],
         "summary": "Create a folder search task",
-        "description": "Client.SearchFolders, first page of a scope. Searches the folders under the scope folder (InFolder), subfolders included and trashed folders excluded. The task resolves inline or stays Processing, in which case the client polls the task Href, up to 30 polls 2 seconds apart; it fails the sync on a Failure status, a missing Result, a task that does not finish, or a page with no folders while Total says more remain. The client sends the paging parameters on this call too (the vendor reference lists none for it); if the response echoes a smaller Result.Limit, that becomes the page size. A Total that CLM contradicts with a Next link is lifted past the next offset, so the search keeps paging for up to 1000 pages beyond it; if CLM still sends Next after that, the search fails. A 404 fails the sync.",
+        "description": "Client.SearchFolders, first page of the search. Searches the folders under the scope folder (InFolder), subfolders included and trashed folders excluded. The task resolves inline or stays Processing, in which case the client polls the task Href, up to 30 polls 2 seconds apart; it fails the sync on a Failure status, a missing Result, a task that does not finish, or a page with no folders while Total says more remain. The client sends the paging parameters on this call too (the vendor reference lists none for it); if the response echoes a smaller Result.Limit, that becomes the page size. A Total that CLM contradicts with a Next link is lifted past the next offset, so the search keeps paging for up to 1000 pages beyond it; if CLM still sends Next after that, the search fails. A 404 fails the sync.",
         "parameters": [
           {
             "$ref": "#/components/parameters/ClmAccountId"
