@@ -10,8 +10,7 @@
 //
 // Folders:
 //   - GET  /v2/{accountId}/folders/type?systemFolder=root - Get the root folder
-//     (FindSystemFolder with "root"), the first scope to search for folders. The same endpoint
-//     with the home, other sources and salesforce types finds those system folders.
+//     (GetRootFolder), the scope to search for folders.
 //   - POST /v2/{accountId}/foldersearchtasks - Search the folders under a scope folder
 //     (SearchFolders), an async Task API: see SearchFolders' doc.
 //   - GET  /v2/{accountId}/folders/{id}?expand=Security - Get a folder with its explicit security entries.
@@ -379,32 +378,23 @@ const clmMaxTaskPolls = 30
 // between polls of an unresolved task. Exported so tests can shorten it.
 var ClmFolderSearchTaskPollInterval = 2 * time.Second
 
-// systemFolderURL builds the GET .../folders/type URL for a CLM system folder type.
-func (c *Client) systemFolderURL(ctx context.Context, systemFolderType string) (*url.URL, error) {
+// GetRootFolder fetches the root folder, the scope SearchFolders searches. Doc URL:
+// https://developers.docusign.com/docs/clm-api/reference/objects/folders/getbysystemtype/
+func (c *Client) GetRootFolder(ctx context.Context) (*ClmFolder, annotations.Annotations, error) {
 	if err := c.ensureClmReady(ctx); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	folderURL, err := c.buildClmClientURL(clmGetSystemFolder)
 	if err != nil {
-		return nil, err
-	}
-	ApplyQueryParam(folderURL, "systemFolder", systemFolderType)
-	return folderURL, nil
-}
-
-// FindSystemFolder fetches a system folder by type. Doc URL:
-// https://developers.docusign.com/docs/clm-api/reference/objects/folders/getbysystemtype/
-func (c *Client) FindSystemFolder(ctx context.Context, systemFolderType string) (*ClmFolder, annotations.Annotations, error) {
-	folderURL, err := c.systemFolderURL(ctx, systemFolderType)
-	if err != nil {
 		return nil, nil, err
 	}
+	ApplyQueryParam(folderURL, "systemFolder", "root")
 
 	var folder ClmFolder
 	anno, err := c.doClmRequest(ctx, http.MethodGet, folderURL, nil, &folder)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get CLM %q system folder: %w", systemFolderType, err)
+		return nil, nil, fmt.Errorf("failed to get CLM root folder: %w", err)
 	}
 
 	return &folder, anno, nil
@@ -460,7 +450,10 @@ func (c *Client) SearchFolders(ctx context.Context, scopeHref string, options Pa
 	if err := clmFolderSearchEndedEarly(requestedPage, len(task.Result.Items), task.Result.Total); err != nil {
 		return nil, "", anno, err
 	}
-	searchTotal := clmFolderSearchTotal(requestedPage, len(task.Result.Items), task.Result.Next != "", task.Result.Total)
+	searchTotal, err := clmFolderSearchTotal(requestedPage, len(task.Result.Items), task.Result.Next != "", task.Result.Total)
+	if err != nil {
+		return nil, "", anno, err
+	}
 	nextToken, err := getClmNextToken(requestedPage, len(task.Result.Items), task.Result.Next != "", searchTotal, task.Result.Href)
 	if err != nil {
 		return nil, "", anno, err
@@ -496,7 +489,10 @@ func (c *Client) getClmFolderSearchResultPage(ctx context.Context, resultHref st
 	if err := clmFolderSearchEndedEarly(requestedPage, len(page.Items), page.Total); err != nil {
 		return nil, "", anno, err
 	}
-	searchTotal := clmFolderSearchTotal(requestedPage, len(page.Items), page.Next != "", page.Total)
+	searchTotal, err := clmFolderSearchTotal(requestedPage, len(page.Items), page.Next != "", page.Total)
+	if err != nil {
+		return nil, "", anno, err
+	}
 	nextToken, err := getClmNextToken(requestedPage, len(page.Items), page.Next != "", searchTotal, resultHref)
 	if err != nil {
 		return nil, "", anno, err
