@@ -179,7 +179,8 @@ func TestClmFolderSearchEndedEarly(t *testing.T) {
 	}
 }
 
-// A Total the page's Next link contradicts is dropped, so the search keeps paging.
+// A Total the page's Next link contradicts is lifted past the next offset, so the search keeps paging
+// until the page cap; no Next, or no Total, leaves it alone.
 func TestClmFolderSearchTotal(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -189,10 +190,13 @@ func TestClmFolderSearchTotal(t *testing.T) {
 		total     int
 		want      int
 	}{
-		{"next at a capped total", 900, 100, true, 1000, 0},
+		{"next at a capped total", 900, 100, true, 1000, 1001},
 		{"no next keeps total", 900, 100, false, 1000, 1000},
 		{"next below total keeps total", 0, 100, true, 1000, 1000},
-		{"next past total with a partial page", 1000, 50, true, 1000, 0},
+		{"next past total with a partial page", 1000, 50, true, 1000, 1051},
+		{"next with no total stays 0", 0, 100, true, 0, 0},
+		{"next just inside the page cap past total", 99900, 100, true, 100, 100001},
+		{"next at the page cap past total drops it", 100000, 100, true, 100, 0},
 		{"empty scope", 0, 0, false, 0, 0},
 	}
 	for _, tt := range tests {
@@ -203,6 +207,42 @@ func TestClmFolderSearchTotal(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A search whose last page of a correct Total carries Next keeps paging, and ends there without it;
+// one that keeps sending Next to the page cap past Total fails.
+func TestClmFolderSearchTotal_FeedsGetClmNextToken(t *testing.T) {
+	requested := clmRequestedPage{Offset: 99900, PageSize: 100}
+
+	t.Run("next at a correct total continues", func(t *testing.T) {
+		total := clmFolderSearchTotal(requested, 100, true, 100000)
+		got, err := getClmNextToken(requested, 100, true, total, "")
+		if err != nil {
+			t.Fatalf("getClmNextToken: %v", err)
+		}
+		if got == "" {
+			t.Fatal("expected a continuation token while CLM sends Next, got empty")
+		}
+	})
+
+	t.Run("no next at a correct total ends", func(t *testing.T) {
+		total := clmFolderSearchTotal(requested, 100, false, 100000)
+		got, err := getClmNextToken(requested, 100, false, total, "")
+		if err != nil {
+			t.Fatalf("getClmNextToken: %v", err)
+		}
+		if got != "" {
+			t.Fatalf("expected termination at Total, got %q", got)
+		}
+	})
+
+	t.Run("next at the page cap past total fails", func(t *testing.T) {
+		farPast := clmRequestedPage{Offset: 100000, PageSize: 100}
+		total := clmFolderSearchTotal(farPast, 100, true, 100)
+		if _, err := getClmNextToken(farPast, 100, true, total, ""); err == nil {
+			t.Fatal("expected an error once the search pages maxClmListPages beyond Total, got nil")
+		}
+	})
 }
 
 // The CLM discovery response schema isn't documented, so the base URL is read from any recognized

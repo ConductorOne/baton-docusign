@@ -71,31 +71,18 @@ func TestPatchFolderSecurity_RejectsTaskHrefOnUnexpectedHost(t *testing.T) {
 
 // The mock answers GET .../folders/type with 404 unless systemFolder=root is sent, so a
 // successful call pins the query param.
-func TestGetRootFolder(t *testing.T) {
+func TestFindSystemFolder_Root(t *testing.T) {
 	_, clmClient := clmtest.NewServer(t)
 
-	root, _, err := clmClient.GetRootFolder(context.Background())
+	root, _, err := clmClient.FindSystemFolder(context.Background(), "root")
 	if err != nil {
-		t.Fatalf("GetRootFolder: %v", err)
+		t.Fatalf("FindSystemFolder root: %v", err)
 	}
 	if got := client.IDFromHref(root.Href); got != "folder-root" {
 		t.Errorf("expected the root folder folder-root, got %q", got)
 	}
 	if root.ParentFolder != nil {
 		t.Errorf("expected the root folder to have no parent, got %+v", root.ParentFolder)
-	}
-}
-
-func TestGetRootFolder_NotFoundFails(t *testing.T) {
-	srv, clmClient := clmtest.NewServer(t)
-	srv.ForceSystemFolderError("root", http.StatusNotFound, 0)
-
-	_, _, err := clmClient.GetRootFolder(context.Background())
-	if err == nil {
-		t.Fatal("expected an error for a 404 on the root folder, got nil")
-	}
-	if status.Code(err) != codes.NotFound {
-		t.Errorf("expected NotFound, got %s (err: %v)", status.Code(err), err)
 	}
 }
 
@@ -275,7 +262,7 @@ func TestSearchFolders_EmptyPageBelowTotalFails(t *testing.T) {
 	})
 }
 
-// A Total below the folders served is ignored while CLM keeps sending Next, so every folder comes back.
+// A Total lifted past the next offset while CLM keeps sending Next lets every folder come back.
 func TestSearchFolders_NextPastTotalKeepsPaging(t *testing.T) {
 	const pageSize = 60
 	srv, clmClient := clmtest.NewServer(t)
@@ -361,40 +348,29 @@ func TestSearchFolders_Polling(t *testing.T) {
 	})
 }
 
-func TestFindSystemFolder_AbsentTypeReturnsNil(t *testing.T) {
-	_, clmClient := clmtest.NewServer(t)
-
-	folder, _, err := clmClient.FindSystemFolder(context.Background(), "home")
-	if err != nil {
-		t.Fatalf("FindSystemFolder: %v", err)
+// Every failed lookup returns an error that keeps the code of its HTTP status.
+func TestFindSystemFolder_ErrorsKeepTheirStatusCode(t *testing.T) {
+	tests := []struct {
+		httpStatus int
+		errorCode  int
+		wantCode   codes.Code
+	}{
+		{http.StatusBadRequest, 108, codes.InvalidArgument},
+		{http.StatusForbidden, 108, codes.PermissionDenied},
+		{http.StatusNotFound, 108, codes.NotFound},
+		{http.StatusNotFound, 104, codes.NotFound},
+		{http.StatusInternalServerError, 108, codes.Unavailable},
 	}
-	if folder != nil {
-		t.Errorf("expected no folder for a system folder type the account lacks, got %+v", folder)
-	}
-}
-
-// ErrorCode 108 means an absent type only on a 404.
-func TestFindSystemFolder_InvalidSystemFolderCodeWithoutNotFoundFails(t *testing.T) {
-	for _, httpStatus := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusInternalServerError} {
-		t.Run(strconv.Itoa(httpStatus), func(t *testing.T) {
+	for _, testCase := range tests {
+		t.Run(fmt.Sprintf("%d/%d", testCase.httpStatus, testCase.errorCode), func(t *testing.T) {
 			srv, clmClient := clmtest.NewServer(t)
-			srv.ForceSystemFolderError("salesforce", httpStatus, 108)
+			srv.ForceSystemFolderError("salesforce", testCase.httpStatus, testCase.errorCode)
 
 			folder, _, err := clmClient.FindSystemFolder(context.Background(), "salesforce")
-			if err == nil {
-				t.Fatalf("expected an error for ErrorCode 108 with HTTP %d, got folder %+v", httpStatus, folder)
+			if status.Code(err) != testCase.wantCode {
+				t.Fatalf("expected %v for HTTP %d with ErrorCode %d, got folder %+v, err %v", testCase.wantCode, testCase.httpStatus, testCase.errorCode, folder, err)
 			}
 		})
-	}
-}
-
-func TestFindSystemFolder_NotFoundFails(t *testing.T) {
-	srv, clmClient := clmtest.NewServer(t)
-	srv.ForceSystemFolderError("salesforce", http.StatusNotFound, 104)
-
-	_, _, err := clmClient.FindSystemFolder(context.Background(), "salesforce")
-	if status.Code(err) != codes.NotFound {
-		t.Fatalf("expected a NotFound error, got %v", err)
 	}
 }
 

@@ -10,8 +10,8 @@
 //
 // Folders:
 //   - GET  /v2/{accountId}/folders/type?systemFolder=root - Get the root folder
-//     (GetRootFolder), the first scope to search for folders. The same endpoint with the
-//     home, other sources and salesforce types finds those system folders (FindSystemFolder).
+//     (FindSystemFolder with "root"), the first scope to search for folders. The same endpoint
+//     with the home, other sources and salesforce types finds those system folders.
 //   - POST /v2/{accountId}/foldersearchtasks - Search the folders under a scope folder
 //     (SearchFolders), an async Task API: see SearchFolders' doc.
 //   - GET  /v2/{accountId}/folders/{id}?expand=Security - Get a folder with its explicit security entries.
@@ -393,28 +393,7 @@ func (c *Client) systemFolderURL(ctx context.Context, systemFolderType string) (
 	return folderURL, nil
 }
 
-// GetRootFolder fetches the account's root folder, the first scope to search for folders
-// with SearchFolders. Doc URL:
-// https://developers.docusign.com/docs/clm-api/reference/objects/folders/getbysystemtype/
-func (c *Client) GetRootFolder(ctx context.Context) (*ClmFolder, annotations.Annotations, error) {
-	folderURL, err := c.systemFolderURL(ctx, "root")
-	if err != nil {
-		return nil, nil, err
-	}
-
-	var folder ClmFolder
-	anno, err := c.doClmRequest(ctx, http.MethodGet, folderURL, nil, &folder)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get CLM root folder: %w", err)
-	}
-
-	return &folder, anno, nil
-}
-
-// FindSystemFolder fetches a system folder by type. It returns a nil folder only on a 404 with
-// CLM ErrorCode 108 (Invalid System Folder); any other error, a 404 with another code included,
-// fails the sync: CLM answers 404 both for a missing object and for one the caller can't see.
-// Doc URL:
+// FindSystemFolder fetches a system folder by type. Doc URL:
 // https://developers.docusign.com/docs/clm-api/reference/objects/folders/getbysystemtype/
 func (c *Client) FindSystemFolder(ctx context.Context, systemFolderType string) (*ClmFolder, annotations.Annotations, error) {
 	folderURL, err := c.systemFolderURL(ctx, systemFolderType)
@@ -425,9 +404,6 @@ func (c *Client) FindSystemFolder(ctx context.Context, systemFolderType string) 
 	var folder ClmFolder
 	anno, err := c.doClmRequest(ctx, http.MethodGet, folderURL, nil, &folder)
 	if err != nil {
-		if status.Code(err) == codes.NotFound && hasClmErrorCode(err, clmErrorCodeInvalidSystemFolder) {
-			return nil, anno, nil
-		}
 		return nil, nil, fmt.Errorf("failed to get CLM %q system folder: %w", systemFolderType, err)
 	}
 
@@ -562,15 +538,16 @@ func (c *Client) awaitClmFolderSearchTask(ctx context.Context, task ClmFolderSea
 // GetFolder fetches a single folder, optionally expanding Security to get its explicit
 // (non-inherited) folder security entries. The response may be served from the shared
 // HTTP GET cache. A 404 is returned as NotFound: CLM answers 404 both for a missing folder and
-// for one the caller can't see, so folder Grants re-reads the folder to tell unreadable security
-// from an unreadable folder.
+// for one the caller can't see.
 func (c *Client) GetFolder(ctx context.Context, folderID string, expand ...string) (*ClmFolder, annotations.Annotations, error) {
 	return c.getFolder(ctx, folderID, false, expand...)
 }
 
-// GetFolderFresh is GetFolder without the shared HTTP GET cache.
-// Grant/Revoke use it because PatchFolderSecurity leaves a cached GetFolder response stale, and
-// folder Grants uses it to re-read a folder after a 404.
+// GetFolderFresh is identical to GetFolder but bypasses the shared HTTP GET cache. Use
+// this for the read-before-write check in Grant/Revoke: PatchFolderSecurity doesn't
+// invalidate the cache entry a prior GetFolder call may have left behind, so a cached
+// read there would see security entries as they stood before the most recent write
+// rather than the current state.
 func (c *Client) GetFolderFresh(ctx context.Context, folderID string, expand ...string) (*ClmFolder, annotations.Annotations, error) {
 	return c.getFolder(ctx, folderID, true, expand...)
 }

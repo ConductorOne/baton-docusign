@@ -27,7 +27,7 @@
 //
 //	GET   /oauth/userinfo                              — eSignature account discovery (ensureInitialized)
 //	GET   /api/v2/{accountId}/account                   — CLM account discovery (ensureClmInitialized)
-//	GET   /v2/{accountId}/folders/type                  — GetRootFolder, FindSystemFolder
+//	GET   /v2/{accountId}/folders/type                  — FindSystemFolder
 //	GET   /v2/{accountId}/folders/{id}                  — GetFolder (supports ?expand=Security)
 //	POST  /v2/{accountId}/foldersearchtasks             — SearchFolders (create task; resolves inline)
 //	GET   /v2/{accountId}/foldersearchtasks/{id}        — SearchFolders (poll a task — see SetPendingFolderSearchPolls)

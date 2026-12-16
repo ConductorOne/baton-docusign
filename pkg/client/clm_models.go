@@ -88,17 +88,8 @@ func (e *ClmAPIError) Error() string { return e.err.Error() }
 
 func (e *ClmAPIError) Unwrap() error { return e.err }
 
-// CLM ErrorCodes this connector tells apart from a plain HTTP status.
-const (
-	clmErrorCodeNotFound            = 104 // generic "Not Found", returned with HTTP 404
-	clmErrorCodeInvalidSystemFolder = 108 // "Invalid System Folder"
-)
-
-// hasClmErrorCode reports whether err carries a CLM ErrorCode equal to errorCode.
-func hasClmErrorCode(err error, errorCode int) bool {
-	var apiErr *ClmAPIError
-	return errors.As(err, &apiErr) && apiErr.ErrorCode == errorCode
-}
+// clmErrorCodeNotFound is CLM's generic "Not Found" ErrorCode, returned with HTTP 404.
+const clmErrorCodeNotFound = 104
 
 // IsClmNoWorkflowTaskGroupsError reports whether err from GET
 // .../members/{id}/workflowqueues is a 404 with ErrorCode 104 ("Workflow task groups not
@@ -109,7 +100,10 @@ func hasClmErrorCode(err error, errorCode int) bool {
 // so callers treat a match as "no task groups" (see the README's CLM section). A 404
 // without ErrorCode 104 and every 401/403 don't match.
 func IsClmNoWorkflowTaskGroupsError(err error) bool {
-	return status.Code(err) == codes.NotFound && hasClmErrorCode(err, clmErrorCodeNotFound)
+	var apiErr *ClmAPIError
+	return status.Code(err) == codes.NotFound &&
+		errors.As(err, &apiErr) &&
+		apiErr.ErrorCode == clmErrorCodeNotFound
 }
 
 // ClmFolder represents a CLM Folder object.
