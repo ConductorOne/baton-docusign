@@ -102,7 +102,7 @@ To complete this task, you'll need the **Connector Administrator** or **Super Ad
 
 - To sync access data and provision accounts (READ/WRITE): Create users plus read users, groups, and permissions.
 
-- To sync CLM data: your DocuSign account needs a CLM production subscription, and the credential used must have read access to CLM groups, members, every CLM folder from the root folder down, and the home, other sources and salesforce system folders if the account has them (write access for folder security and CLM group provisioning). If the credential can't read the root folder or one of these system folders, the sync fails. If CLM answers "not found" for a folder when its permissions are synced (for example, the folder was deleted or the credential lost access to it), that folder's grants don't sync. If the folder can be read but its permissions can't, the sync fails.
+- To sync CLM data: your DocuSign account needs a CLM production subscription, and the credential used must have read access to CLM groups, members, every CLM folder from the root folder down, and the home, other sources and salesforce system folders if the account has them (write access for folder security and CLM group provisioning). If the credential can't read the root folder, the sync fails; a system folder it can't read is not synced, and the folders below it sync only if they also sit under the root folder; the others are removed from C1 until a later sync can read them. If CLM answers "not found" for a folder when its permissions are synced (for example, the folder was deleted or the credential lost access to it), that folder's access is removed from C1 until a later sync can read it. If the folder can be read but its permissions can't, the sync fails.
 </Warning>
 
 <Tabs>

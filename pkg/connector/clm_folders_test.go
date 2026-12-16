@@ -135,14 +135,86 @@ func TestClmFolderBuilder_List_ReturnsSearchErrors(t *testing.T) {
 	}
 }
 
-func TestClmFolderBuilder_List_SystemFolderNotFoundFailsSync(t *testing.T) {
+// A system folder whose lookup answers 400, 403 or 404 is skipped, whatever the CLM ErrorCode;
+// the root and the other system folders are still emitted and searched.
+func TestClmFolderBuilder_List_SkipsSystemFolderWhoseLookupIsRejected(t *testing.T) {
+	tests := []struct {
+		name       string
+		httpStatus int
+		errorCode  int
+	}{
+		{"404 with ErrorCode 108", http.StatusNotFound, 108},
+		{"404 with another ErrorCode", http.StatusNotFound, 104},
+		{"404 without ErrorCode", http.StatusNotFound, 0},
+		{"403", http.StatusForbidden, 0},
+		{"400", http.StatusBadRequest, 0},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			srv, clmClient := clmtest.NewServer(t)
+			srv.SeedFolderTree()
+			srv.ForceSystemFolderError("home", testCase.httpStatus, testCase.errorCode)
+			folderBuilder := newClmFolderBuilder(clmClient, true)
+
+			topLevelFolders, _, err := folderBuilder.List(context.Background(), nil, rs.SyncOpAttrs{})
+			if err != nil {
+				t.Fatalf("List(first call): %v", err)
+			}
+			var gotIDs []string
+			for _, folderResource := range topLevelFolders {
+				gotIDs = append(gotIDs, folderResource.Id.Resource)
+			}
+			if wantIDs := []string{"folder-root", "folder-other-sources", "folder-salesforce"}; !slices.Equal(gotIDs, wantIDs) {
+				t.Errorf("top-level folders = %v, want %v", gotIDs, wantIDs)
+			}
+
+			listAllClmFolders(t, folderBuilder)
+			var scopeHrefs []string
+			for _, requestBody := range srv.FolderSearchRequestBodies() {
+				inFolder, ok := requestBody["InFolder"].(map[string]any)
+				if !ok {
+					t.Fatalf("search request without an InFolder object: %v", requestBody)
+				}
+				scopeHrefs = append(scopeHrefs, fmt.Sprint(inFolder["Href"]))
+			}
+			wantScopeHrefs := []string{srv.FolderHref("folder-root"), srv.FolderHref("folder-other-sources"), srv.FolderHref("folder-salesforce")}
+			if !slices.Equal(scopeHrefs, wantScopeHrefs) {
+				t.Errorf("searched scopes = %v, want %v", scopeHrefs, wantScopeHrefs)
+			}
+		})
+	}
+}
+
+// A system folder lookup that fails with a retryable server error fails List instead of skipping the folder.
+func TestClmFolderBuilder_List_SystemFolderServerErrorFailsSync(t *testing.T) {
+	for _, httpStatus := range []int{http.StatusInternalServerError, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(httpStatus), func(t *testing.T) {
+			srv, clmClient := clmtest.NewServer(t)
+			srv.SeedFolderTree()
+			srv.ForceSystemFolderError("home", httpStatus, 0)
+			folderBuilder := newClmFolderBuilder(clmClient, true)
+
+			_, _, err := folderBuilder.List(context.Background(), nil, rs.SyncOpAttrs{})
+			if status.Code(err) != codes.Unavailable {
+				t.Fatalf("expected Unavailable for a system folder lookup answering %d, got %v", httpStatus, err)
+			}
+		})
+	}
+}
+
+// A root folder lookup that answers 404 fails List instead of being skipped like a system folder.
+func TestClmFolderBuilder_List_RootFolderNotFoundFailsSync(t *testing.T) {
 	srv, clmClient := clmtest.NewServer(t)
-	srv.ForceSystemFolderError("home", http.StatusNotFound, 104)
+	srv.SeedFolderTree()
+	srv.ForceSystemFolderError("root", http.StatusNotFound, 0)
 	folderBuilder := newClmFolderBuilder(clmClient, true)
 
-	_, _, err := folderBuilder.List(context.Background(), nil, rs.SyncOpAttrs{})
+	resources, _, err := folderBuilder.List(context.Background(), nil, rs.SyncOpAttrs{})
 	if status.Code(err) != codes.NotFound {
-		t.Fatalf("expected NotFound for a system folder 404 other than ErrorCode 108, got %v", err)
+		t.Fatalf("expected NotFound for a root folder lookup answering 404, got %v", err)
+	}
+	if len(resources) != 0 {
+		t.Fatalf("expected no resources when the root folder lookup fails, got %d", len(resources))
 	}
 }
 
@@ -455,8 +527,12 @@ func TestClmFolderBuilder_Grants_ReReadErrorIsReturned(t *testing.T) {
 		t.Fatalf("NewResource: %v", err)
 	}
 
-	if _, _, err := builder.Grants(context.Background(), folderResource, rs.SyncOpAttrs{}); status.Code(err) != codes.Unavailable {
+	_, _, err = builder.Grants(context.Background(), folderResource, rs.SyncOpAttrs{})
+	if status.Code(err) != codes.Unavailable {
 		t.Fatalf("expected the re-read's Unavailable error, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "security returned not found") {
+		t.Fatalf("expected the error to say the security read returned not found, got %v", err)
 	}
 }
 

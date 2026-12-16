@@ -258,8 +258,8 @@ func logClmMemberHasNoWorkflowQueues(ctx context.Context, memberID string) {
 		zap.String("member_id", memberID))
 }
 
-// logClmSystemFolderNotPresent Debug-logs a system folder type the account lacks (ErrorCode 108).
-func logClmSystemFolderNotPresent(ctx context.Context, systemFolderType string) {
-	ctxzap.Extract(ctx).Debug("baton-docusign: CLM system folder type not present",
-		zap.String("system_folder_type", systemFolderType))
+// logClmSystemFolderSkipped Warn-logs a system folder skipped because its lookup was rejected.
+func logClmSystemFolderSkipped(ctx context.Context, systemFolderType string, err error) {
+	ctxzap.Extract(ctx).Warn("baton-docusign: skipping CLM system folder, its lookup failed",
+		zap.String("system_folder_type", systemFolderType), zap.Error(err))
 }
