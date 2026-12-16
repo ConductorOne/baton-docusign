@@ -71,12 +71,12 @@ func TestPatchFolderSecurity_RejectsTaskHrefOnUnexpectedHost(t *testing.T) {
 
 // The mock answers GET .../folders/type with 404 unless systemFolder=root is sent, so a
 // successful call pins the query param.
-func TestFindSystemFolder_Root(t *testing.T) {
+func TestGetRootFolder(t *testing.T) {
 	_, clmClient := clmtest.NewServer(t)
 
-	root, _, err := clmClient.FindSystemFolder(context.Background(), "root")
+	root, _, err := clmClient.GetRootFolder(context.Background())
 	if err != nil {
-		t.Fatalf("FindSystemFolder root: %v", err)
+		t.Fatalf("GetRootFolder: %v", err)
 	}
 	if got := client.IDFromHref(root.Href); got != "folder-root" {
 		t.Errorf("expected the root folder folder-root, got %q", got)
@@ -349,24 +349,24 @@ func TestSearchFolders_Polling(t *testing.T) {
 }
 
 // Every failed lookup returns an error that keeps the code of its HTTP status.
-func TestFindSystemFolder_ErrorsKeepTheirStatusCode(t *testing.T) {
+func TestGetRootFolder_ErrorsKeepTheirStatusCode(t *testing.T) {
 	tests := []struct {
 		httpStatus int
 		errorCode  int
 		wantCode   codes.Code
 	}{
-		{http.StatusBadRequest, 108, codes.InvalidArgument},
-		{http.StatusForbidden, 108, codes.PermissionDenied},
-		{http.StatusNotFound, 108, codes.NotFound},
+		{http.StatusBadRequest, 0, codes.InvalidArgument},
+		{http.StatusForbidden, 0, codes.PermissionDenied},
+		{http.StatusNotFound, 0, codes.NotFound},
 		{http.StatusNotFound, 104, codes.NotFound},
-		{http.StatusInternalServerError, 108, codes.Unavailable},
+		{http.StatusInternalServerError, 0, codes.Unavailable},
 	}
 	for _, testCase := range tests {
 		t.Run(fmt.Sprintf("%d/%d", testCase.httpStatus, testCase.errorCode), func(t *testing.T) {
 			srv, clmClient := clmtest.NewServer(t)
-			srv.ForceSystemFolderError("salesforce", testCase.httpStatus, testCase.errorCode)
+			srv.ForceSystemFolderError("root", testCase.httpStatus, testCase.errorCode)
 
-			folder, _, err := clmClient.FindSystemFolder(context.Background(), "salesforce")
+			folder, _, err := clmClient.GetRootFolder(context.Background())
 			if status.Code(err) != testCase.wantCode {
 				t.Fatalf("expected %v for HTTP %d with ErrorCode %d, got folder %+v, err %v", testCase.wantCode, testCase.httpStatus, testCase.errorCode, folder, err)
 			}

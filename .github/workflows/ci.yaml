@@ -183,5 +183,5 @@ jobs:
       - name: Check folder discovery
         run: |
           baton resources -f sync.c1z --output-format json > resources.json
-          # 352 = the default seed's 3 folders + the 351 SeedFolderTree adds, Home included, less the 2 under Trash that the search skips.
-          jq -e '[.resources[] | select(.resource.id.resourceType == "clm_folder")] | length == 352' resources.json
+          # 348 = the default seed's 3 folders + the 351 SeedFolderTree adds, less Home and its 3 children (outside the root) and the 2 under Trash that the search skips.
+          jq -e '[.resources[] | select(.resource.id.resourceType == "clm_folder")] | length == 348' resources.json
