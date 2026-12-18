@@ -5,7 +5,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
+	"slices"
+	"strings"
 
 	"github.com/conductorone/baton-docusign/pkg/client"
 )
@@ -16,9 +17,12 @@ func idFromHref(href string) string {
 }
 
 // Doc URL: https://developers.docusign.com/docs/clm-api/reference/objects/folders/get/
+// expand is a comma-separated list: Security adds the folder's security, Folders the first page
+// (clmExpandedFoldersLimit) of its subfolders.
 func (s *Server) handleGetFolder(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.folderReadQueries = append(s.folderReadQueries, r.URL.RawQuery)
 
 	id := r.PathValue("id")
 	f, ok := s.folders[id]
@@ -27,12 +31,14 @@ func (s *Server) handleGetFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	expandsSecurity := r.URL.Query().Get("expand") == "Security"
-	if expandsSecurity && s.securityNotFoundFolderIDs[id] {
+	expand := strings.Split(r.URL.Query().Get("expand"), ",")
+	expandsSecurity := slices.Contains(expand, "Security")
+	expandsFolders := slices.Contains(expand, "Folders")
+	if (expandsSecurity || expandsFolders) && s.expandedReadNotFoundFolderIDs[id] {
 		writeNotFound(w)
 		return
 	}
-	if !expandsSecurity && s.plainReadFailsFolderIDs[id] {
+	if !expandsSecurity && !expandsFolders && s.plainReadFailsFolderIDs[id] {
 		writeClmError(w, http.StatusInternalServerError, 0, "forced plain folder read failure")
 		return
 	}
@@ -41,11 +47,39 @@ func (s *Server) handleGetFolder(w http.ResponseWriter, r *http.Request) {
 	if !expandsSecurity {
 		out.Security = client.ClmFolderSecurity{}
 	}
+	if expandsFolders {
+		childIDs := s.folderChildren[id]
+		firstPageEnd := min(clmExpandedFoldersLimit, len(childIDs))
+		out.Folders = client.ClmFolderPage{
+			ClmPage: client.ClmPage{Limit: clmExpandedFoldersLimit, Total: len(childIDs)},
+			Items:   s.childFolderItems(childIDs[:firstPageEnd]),
+		}
+		if firstPageEnd < len(childIDs) {
+			out.Folders.Next = fmt.Sprintf("%s/v2/%s/folders/%s/folders?pageSortParams.offset=%d&pageSortParams.limit=%d", s.baseURL, AccountID, id, firstPageEnd, clmExpandedFoldersLimit)
+		}
+		if s.expandedFoldersOmit == ExpandedFoldersOmitTotal {
+			out.Folders.Total = 0
+		}
+		if s.expandedFoldersOmit == ExpandedFoldersOmitCollection {
+			out.Folders = client.ClmFolderPage{}
+		}
+	}
 	writeJSON(w, out)
 }
 
+// childFolderItems returns the folders with the given IDs the way a folder list shows them, without Security.
+func (s *Server) childFolderItems(childIDs []string) []*client.ClmFolder {
+	items := make([]*client.ClmFolder, 0, len(childIDs))
+	for _, childID := range childIDs {
+		child := *s.folders[childID]
+		child.Security = client.ClmFolderSecurity{}
+		items = append(items, &child)
+	}
+	return items
+}
+
 // Doc URL: https://developers.docusign.com/docs/clm-api/reference/objects/folders/getbysystemtype/
-// Only the root type is seeded; any other type is a 404.
+// Resolves the type through systemFolderIDs; an unknown type is a 404 with ErrorCode 108.
 func (s *Server) handleGetSystemFolder(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -59,161 +93,37 @@ func (s *Server) handleGetSystemFolder(w http.ResponseWriter, r *http.Request) {
 	folderID, ok := s.systemFolderIDs[systemFolderType]
 	systemFolder, found := s.folders[folderID]
 	if !ok || !found {
-		writeClmError(w, http.StatusNotFound, 0, "Invalid System Folder")
+		writeClmError(w, http.StatusNotFound, 108, "Invalid System Folder")
 		return
 	}
 
 	out := *systemFolder
 	out.Security = client.ClmFolderSecurity{}
+	if !slices.Contains(strings.Split(r.URL.Query().Get("expand"), ","), "ParentFolder") {
+		out.ParentFolder = nil
+	}
 	writeJSON(w, out)
 }
 
-// folderSearchMatches returns the IDs a folder search under scopeID matches, in result order: the
-// scope's direct children, or all its descendants with IncludeSubFolders. The scope itself is never
-// a match, and a folder under Trash is skipped unless the request has IsInTrash. Caller holds s.mu.
-func (s *Server) folderSearchMatches(scopeID string, request client.ClmFolderSearchTaskRequest) []string {
-	var matches []string
-	var collect func(parentID string)
-	collect = func(parentID string) {
-		for _, childID := range s.folderChildren[parentID] {
-			if !request.IsInTrash && s.isUnderTrash(childID) {
-				continue
-			}
-			matches = append(matches, childID)
-			if request.IncludeSubFolders {
-				collect(childID)
-			}
-		}
-	}
-	collect(scopeID)
-	return matches
-}
-
-// isUnderTrash reports whether folderID has the Trash folder among its ancestors. Caller holds s.mu.
-func (s *Server) isUnderTrash(folderID string) bool {
-	for folder := s.folders[folderID]; folder != nil && folder.ParentFolder != nil; folder = s.folders[idFromHref(folder.ParentFolder.Href)] {
-		if idFromHref(folder.ParentFolder.Href) == trashFolderID {
-			return true
-		}
-	}
-	return false
-}
-
-// folderSearchResults builds the flat, paginated ClmFolderPage for a task's matches — shared by the
-// create/poll (wrapped in {Status, Href, Result}) and continuation (bare) responses. Search results
-// are summaries; Security only comes via ?expand on Get, mirroring the real API. Caller holds s.mu.
-func (s *Server) folderSearchResults(r *http.Request, taskID string) client.ClmFolderPage {
-	page, meta := pageSlice(r, s.folderSearchTasks[taskID])
-	// Next depends on the folders matched, not on an overridden Total.
-	if nextOffset := meta.Offset + len(page); nextOffset < len(s.folderSearchTasks[taskID]) {
-		meta.Next = fmt.Sprintf("%s/v2/%s/foldersearchtasks/%s/result?pageSortParams.offset=%d", s.baseURL, AccountID, taskID, nextOffset)
-	}
-	if s.folderSearchTotalOverride > 0 {
-		meta.Total = s.folderSearchTotalOverride
-	}
-	items := make([]*client.ClmFolder, 0, len(page))
-	for _, id := range page {
-		folder := *s.folders[id]
-		folder.Security = client.ClmFolderSecurity{}
-		items = append(items, &folder)
-	}
-	return client.ClmFolderPage{ClmPage: meta, Items: items}
-}
-
-// Doc URL: https://developers.docusign.com/docs/clm-api/reference/tasks/foldersearchtasks/post
-// Real CLM requires a recognized search parameter in the body (confirmed live: {"Title": ""}
-// matches every folder) — this mock doesn't replicate that validation, since every real client
-// call already sends it. An unknown InFolder is a 404, like Folders Get.
-func (s *Server) handleCreateFolderSearchTask(w http.ResponseWriter, r *http.Request) {
+// Doc URL: https://developers.docusign.com/docs/clm-api/reference/objects/folders/getchildfolders/
+func (s *Server) handleListChildFolders(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	bodyBytes, err := io.ReadAll(r.Body)
-	if err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
-	var rawBody map[string]any
-	var request client.ClmFolderSearchTaskRequest
-	if json.Unmarshal(bodyBytes, &rawBody) != nil || json.Unmarshal(bodyBytes, &request) != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
-	s.folderSearchRequestBodies = append(s.folderSearchRequestBodies, rawBody)
+	s.childFolderRequests++
 
-	scopeID := idFromHref(request.InFolder.Href)
-	if forced, ok := s.forcedFolderSearchErrors[scopeID]; ok {
-		writeClmError(w, forced.status, forced.errorCode, "forced folder search error")
+	id := r.PathValue("id")
+	if forced, ok := s.forcedChildFoldersErrors[id]; ok {
+		writeClmError(w, forced.status, forced.errorCode, "forced child folders error")
 		return
 	}
-	if _, ok := s.folders[scopeID]; !ok {
+	if _, ok := s.folders[id]; !ok {
 		writeNotFound(w)
 		return
 	}
 
-	s.nextFolderSearchTaskID++
-	taskID := strconv.Itoa(s.nextFolderSearchTaskID)
-	s.folderSearchTasks[taskID] = s.folderSearchMatches(scopeID, request)
-	taskHref := fmt.Sprintf("%s/v2/%s/foldersearchtasks/%s", s.baseURL, AccountID, taskID)
-	if s.folderSearchTaskHrefOverride != "" {
-		taskHref = s.folderSearchTaskHrefOverride
-	}
-
-	status := "Success"
-	if s.pendingFolderSearchPolls > 0 {
-		status = "Processing"
-	}
-	resp := client.ClmFolderSearchTaskResponse{Status: status, Href: taskHref}
-	if status == "Success" {
-		result := s.folderSearchResults(r, taskID)
-		if s.omitFolderSearchResultHref {
-			// Leave Href empty and force a "more pages remain" shape so SearchFolders'
-			// empty-Href continuation guard is reachable, regardless of the page size requested.
-			if len(result.Items) > 1 {
-				result.Items = result.Items[:1]
-			}
-			result.Limit = 1
-			result.Total = len(s.folderSearchTasks[taskID])
-			result.Next = "more"
-			result.Offset = 0
-		} else {
-			result.Href = taskHref + "/result"
-		}
-		resp.Result = &result
-	}
-	writeJSON(w, resp)
-}
-
-// Doc URL: https://developers.docusign.com/docs/clm-api/reference/tasks/foldersearchtasks/get/
-func (s *Server) handlePollFolderSearchTask(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	taskID := r.PathValue("id")
-	taskHref := fmt.Sprintf("%s/v2/%s/foldersearchtasks/%s", s.baseURL, AccountID, taskID)
-
-	if s.pendingFolderSearchPolls > 0 {
-		s.pendingFolderSearchPolls--
-		writeJSON(w, client.ClmFolderSearchTaskResponse{Status: "Processing", Href: taskHref})
-		return
-	}
-
-	result := s.folderSearchResults(r, taskID)
-	result.Href = taskHref + "/result"
-	writeJSON(w, client.ClmFolderSearchTaskResponse{Status: "Success", Href: taskHref, Result: &result})
-}
-
-// Doc URL: https://developers.docusign.com/docs/clm-api/reference/tasks/foldersearchtasks/getsearchresult/
-func (s *Server) handleFolderSearchTaskResult(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	taskID := r.PathValue("id")
-	if _, ok := s.folderSearchTasks[taskID]; !ok {
-		writeNotFound(w)
-		return
-	}
-	writeJSON(w, s.folderSearchResults(r, taskID))
+	page, meta := pageSlice(r, s.folderChildren[id])
+	writeJSON(w, client.ClmFolderPage{ClmPage: meta, Items: s.childFolderItems(page)})
 }
 
 // Doc URL: https://developers.docusign.com/docs/clm-api/reference/tasks/changesecuritytasks/post/

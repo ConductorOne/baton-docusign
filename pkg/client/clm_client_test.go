@@ -2,10 +2,9 @@ package client_test
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"net/http"
-	"reflect"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,9 +20,9 @@ import (
 // TestPatchFolderSecurity_PollsUntilSuccess covers PatchFolderSecurity's
 // awaitClmChangeSecurityTask branch: a "waiting" task is polled until it resolves to "success".
 func TestPatchFolderSecurity_PollsUntilSuccess(t *testing.T) {
-	original := client.ClmFolderSearchTaskPollInterval
-	client.ClmFolderSearchTaskPollInterval = time.Millisecond
-	defer func() { client.ClmFolderSearchTaskPollInterval = original }()
+	original := client.ClmChangeSecurityTaskPollInterval
+	client.ClmChangeSecurityTaskPollInterval = time.Millisecond
+	defer func() { client.ClmChangeSecurityTaskPollInterval = original }()
 
 	srv, c := clmtest.NewServer(t)
 	ctx := context.Background()
@@ -48,9 +47,9 @@ func TestPatchFolderSecurity_PollsUntilSuccess(t *testing.T) {
 // given, so a task Href pointing at a host other than the discovered CLM base URL must
 // be rejected before it's ever dispatched, not just parsed.
 func TestPatchFolderSecurity_RejectsTaskHrefOnUnexpectedHost(t *testing.T) {
-	original := client.ClmFolderSearchTaskPollInterval
-	client.ClmFolderSearchTaskPollInterval = time.Millisecond
-	defer func() { client.ClmFolderSearchTaskPollInterval = original }()
+	original := client.ClmChangeSecurityTaskPollInterval
+	client.ClmChangeSecurityTaskPollInterval = time.Millisecond
+	defer func() { client.ClmChangeSecurityTaskPollInterval = original }()
 
 	srv, clmClient := clmtest.NewServer(t)
 	ctx := context.Background()
@@ -86,47 +85,44 @@ func TestGetRootFolder(t *testing.T) {
 	}
 }
 
-// agreementsSearchOrder lists the folders SeedFolderTree puts under folder-agreements in the mock's
-// search result order: each folder before its own children.
-func agreementsSearchOrder() []string {
-	var folderIDs []string
-	for i := 1; i <= 150; i++ {
-		agreementID := fmt.Sprintf("folder-agreements-%03d", i)
-		folderIDs = append(folderIDs, agreementID)
-		if i <= 10 {
-			for j := 1; j <= 5; j++ {
-				folderIDs = append(folderIDs, fmt.Sprintf("%s-%03d", agreementID, j))
-			}
-		}
+func TestGetRootFolder_NotFoundIsPermissionDenied(t *testing.T) {
+	srv, clmClient := clmtest.NewServer(t)
+	srv.ForceSystemFolderError("root", http.StatusNotFound, 0)
+
+	_, _, err := clmClient.GetRootFolder(context.Background())
+	if err == nil {
+		t.Fatal("expected an error for a 404 on the root folder, got nil")
 	}
-	return folderIDs
+	if status.Code(err) != codes.PermissionDenied {
+		t.Errorf("expected PermissionDenied, got %s (err: %v)", status.Code(err), err)
+	}
 }
 
 // Page sizes and the folder order pin pageSortParams.limit and pageSortParams.offset
 // reaching the server: a wrong limit changes the sizes, a wrong offset repeats or skips folders.
-func TestSearchFolders_Pagination(t *testing.T) {
+func TestListChildFolders_Pagination(t *testing.T) {
 	tests := []struct {
 		name          string
 		pageSize      int
 		wantPageSizes []int
 	}{
-		{"explicit page size", 60, []int{60, 60, 60, 20}},
-		{"default page size", 0, []int{100, 100}},
-		{"page size above CLM's cap", 500, []int{100, 100}},
+		{"explicit page size", 60, []int{60, 60, 30}},
+		{"default page size", 0, []int{100, 50}},
+		{"page size above CLM's cap", 500, []int{100, 50}},
 	}
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
 			srv, clmClient := clmtest.NewServer(t)
-			srv.SeedFolderTree() // folder-agreements has 150 children, 10 of them with 5 children each
+			srv.SeedFolderTree() // folder-agreements has 150 direct children
 			ctx := context.Background()
 
 			var pageSizes []int
 			var gotIDs []string
 			pageToken := ""
 			for i := 0; i < 10; i++ { // safety bound for the test loop itself
-				folders, next, _, err := clmClient.SearchFolders(ctx, srv.FolderHref("folder-agreements"), client.PageOptions{PageSize: testCase.pageSize, PageToken: pageToken})
+				folders, next, _, err := clmClient.ListChildFolders(ctx, "folder-agreements", client.PageOptions{PageSize: testCase.pageSize, PageToken: pageToken})
 				if err != nil {
-					t.Fatalf("SearchFolders page %d: %v", i, err)
+					t.Fatalf("ListChildFolders page %d: %v", i, err)
 				}
 				pageSizes = append(pageSizes, len(folders))
 				for _, folder := range folders {
@@ -141,251 +137,203 @@ func TestSearchFolders_Pagination(t *testing.T) {
 			if !slices.Equal(pageSizes, testCase.wantPageSizes) {
 				t.Fatalf("expected page sizes %v, got %v", testCase.wantPageSizes, pageSizes)
 			}
-			if wantIDs := agreementsSearchOrder(); !slices.Equal(gotIDs, wantIDs) {
-				t.Fatalf("expected the %d folders under folder-agreements in order, got %d: %v", len(wantIDs), len(gotIDs), gotIDs)
+			for i, folderID := range gotIDs {
+				if want := fmt.Sprintf("folder-agreements-%03d", i+1); folderID != want {
+					t.Fatalf("folder %d: expected %s, got %s", i, want, folderID)
+				}
 			}
 		})
 	}
 }
 
-// The body carries all four fields, Title and IsInTrash included although empty/false, and the
-// search returns the scope's descendants but not the scope itself or the folders under Trash.
-func TestSearchFolders_ScopesToFolderAndExcludesTrash(t *testing.T) {
-	srv, clmClient := clmtest.NewServer(t)
-	srv.SeedFolderTree()
+func TestListChildFolders_LeafHasNoChildren(t *testing.T) {
+	_, clmClient := clmtest.NewServer(t)
 
-	var gotIDs []string
-	pageToken := ""
-	for i := 0; i < 10; i++ { // safety bound for the test loop itself
-		folders, next, _, err := clmClient.SearchFolders(context.Background(), srv.FolderHref("folder-root"), client.PageOptions{PageToken: pageToken})
-		if err != nil {
-			t.Fatalf("SearchFolders page %d: %v", i, err)
-		}
-		for _, folder := range folders {
-			gotIDs = append(gotIDs, client.IDFromHref(folder.Href))
-		}
-		if next == "" {
-			break
-		}
-		pageToken = next
+	folders, next, _, err := clmClient.ListChildFolders(context.Background(), "folder-templates", client.PageOptions{})
+	if err != nil {
+		t.Fatalf("ListChildFolders: %v", err)
 	}
-
-	// Under the root, 349 folders in all (the 354 seeded minus the root, Home and its 3 children) less the 2 under Trash.
-	if len(gotIDs) != 347 {
-		t.Errorf("expected 347 folders, got %d", len(gotIDs))
-	}
-	if !slices.Contains(gotIDs, "folder-trash") || !slices.Contains(gotIDs, "folder-salesforce-001-002") {
-		t.Errorf("expected the Trash folder itself and a deep descendant among the results")
-	}
-	for _, excludedID := range []string{"folder-root", "folder-home", "folder-trash-20261103", "folder-trash-old-contracts"} {
-		if slices.Contains(gotIDs, excludedID) {
-			t.Errorf("expected %s to be excluded", excludedID)
-		}
-	}
-
-	wantBody := map[string]any{
-		"Title":             "",
-		"InFolder":          map[string]any{"Href": srv.FolderHref("folder-root")},
-		"IncludeSubFolders": true,
-		"IsInTrash":         false,
-	}
-	bodies := srv.FolderSearchRequestBodies()
-	if len(bodies) != 1 || !reflect.DeepEqual(bodies[0], wantBody) {
-		t.Errorf("expected one search request with body %v, got %v", wantBody, bodies)
+	if len(folders) != 0 || next != "" {
+		t.Errorf("expected no child folders and no next token, got %d folders (next %q)", len(folders), next)
 	}
 }
 
 // A 404 fails the sync whatever its ErrorCode, 104 (Not Found) and 109 (Folder Not Found) included.
-func TestSearchFolders_NotFoundFails(t *testing.T) {
-	for _, errorCode := range []int{104, 109} {
+func TestListChildFolders_NotFoundIsPermissionDenied(t *testing.T) {
+	for _, errorCode := range []int{103, 104, 109} {
 		t.Run(strconv.Itoa(errorCode), func(t *testing.T) {
 			srv, clmClient := clmtest.NewServer(t)
-			srv.ForceFolderSearchError("folder-root", http.StatusNotFound, errorCode)
+			srv.ForceListChildFoldersError("folder-templates", http.StatusNotFound, errorCode)
 
-			_, _, _, err := clmClient.SearchFolders(context.Background(), srv.FolderHref("folder-root"), client.PageOptions{})
-			if status.Code(err) != codes.NotFound {
-				t.Fatalf("expected a NotFound error, got %v", err)
+			_, _, _, err := clmClient.ListChildFolders(context.Background(), "folder-templates", client.PageOptions{})
+			if status.Code(err) != codes.PermissionDenied {
+				t.Fatalf("expected a PermissionDenied error, got %v", err)
 			}
 		})
 	}
 }
 
-// A scope with no folders and a Total of 0 ends the listing without an error.
-func TestSearchFolders_EmptyScopeEnds(t *testing.T) {
-	srv, clmClient := clmtest.NewServer(t)
-
-	folders, next, _, err := clmClient.SearchFolders(context.Background(), srv.FolderHref("folder-templates"), client.PageOptions{})
-	if err != nil {
-		t.Fatalf("expected no error for an empty scope, got %v", err)
-	}
-	if len(folders) != 0 || next != "" {
-		t.Errorf("expected no folders and an empty next token, got %d folders and token %q", len(folders), next)
-	}
-}
-
-// An empty page while Total says folders remain fails: ending the scope there would drop the
-// folders CLM never returned, and C1 would delete them.
-func TestSearchFolders_EmptyPageBelowTotalFails(t *testing.T) {
-	t.Run("first page", func(t *testing.T) {
-		srv, clmClient := clmtest.NewServer(t)
-		srv.SetFolderSearchTotalOverride(3)
-
-		folders, next, _, err := clmClient.SearchFolders(context.Background(), srv.FolderHref("folder-templates"), client.PageOptions{})
-		if err == nil || !strings.Contains(err.Error(), "returned no folders") {
-			t.Fatalf("expected a no-folders-below-Total error, got %v (folders=%d next=%q)", err, len(folders), next)
-		}
-		if next != "" {
-			t.Errorf("expected an empty next token on failure, got %q", next)
-		}
-	})
-
-	t.Run("continuation page", func(t *testing.T) {
-		srv, clmClient := clmtest.NewServer(t)
-		srv.SetFolderSearchTotalOverride(5) // folder-root has 2 folders
-		ctx := context.Background()
-
-		folders, next, _, err := clmClient.SearchFolders(ctx, srv.FolderHref("folder-root"), client.PageOptions{PageSize: 2})
-		if err != nil {
-			t.Fatalf("SearchFolders first page: %v", err)
-		}
-		if len(folders) != 2 || next == "" {
-			t.Fatalf("expected 2 folders and a next token, got %d folders and token %q", len(folders), next)
-		}
-
-		folders, next, _, err = clmClient.SearchFolders(ctx, srv.FolderHref("folder-root"), client.PageOptions{PageSize: 2, PageToken: next})
-		if err == nil || !strings.Contains(err.Error(), "returned no folders") {
-			t.Fatalf("expected a no-folders-below-Total error, got %v (folders=%d next=%q)", err, len(folders), next)
-		}
-		if next != "" {
-			t.Errorf("expected an empty next token on failure, got %q", next)
-		}
-	})
-}
-
-// A Total lifted past the next offset while CLM keeps sending Next lets every folder come back.
-func TestSearchFolders_NextPastTotalKeepsPaging(t *testing.T) {
-	const pageSize = 60
-	srv, clmClient := clmtest.NewServer(t)
-	srv.SeedFolderTree()
-	srv.SetFolderSearchTotalOverride(pageSize)
-	ctx := context.Background()
-
-	var gotIDs []string
-	pageToken := ""
-	for i := 0; i < 10; i++ { // safety bound for the test loop itself
-		folders, next, _, err := clmClient.SearchFolders(ctx, srv.FolderHref("folder-agreements"), client.PageOptions{PageSize: pageSize, PageToken: pageToken})
-		if err != nil {
-			t.Fatalf("SearchFolders page %d: %v", i, err)
-		}
-		for _, folder := range folders {
-			gotIDs = append(gotIDs, client.IDFromHref(folder.Href))
-		}
-		if next == "" {
-			break
-		}
-		pageToken = next
-	}
-
-	if wantIDs := agreementsSearchOrder(); !slices.Equal(gotIDs, wantIDs) {
-		t.Fatalf("expected the %d folders under folder-agreements, got %d: %v", len(wantIDs), len(gotIDs), gotIDs)
-	}
-}
-
-// A continuation token without the task's Result href would make the next call re-POST the search
-// and restart at page 1, so SearchFolders fails instead.
-func TestSearchFolders_ContinuationNeedsResultHref(t *testing.T) {
-	srv, clmClient := clmtest.NewServer(t)
-
-	t.Run("token without ResultHref", func(t *testing.T) {
-		offsetOnlyToken := base64.StdEncoding.EncodeToString([]byte(`{"offset":1,"requests":1}`))
-		_, _, _, err := clmClient.SearchFolders(context.Background(), srv.FolderHref("folder-root"), client.PageOptions{PageToken: offsetOnlyToken})
-		if err == nil || !strings.Contains(err.Error(), "missing ResultHref") {
-			t.Fatalf("expected a missing ResultHref error, got %v", err)
-		}
-	})
-
-	t.Run("result without Href while more pages remain", func(t *testing.T) {
-		srv.SetOmitFolderSearchResultHref(true)
-		folders, next, _, err := clmClient.SearchFolders(context.Background(), srv.FolderHref("folder-root"), client.PageOptions{PageSize: 1})
-		if err == nil || !strings.Contains(err.Error(), "Result has no Href") {
-			t.Fatalf("expected a Result-has-no-Href error, got %v (folders=%d next=%q)", err, len(folders), next)
-		}
-		if next != "" {
-			t.Errorf("expected an empty next token on failure, got %q", next)
-		}
-	})
-}
-
-// A "Processing" task is polled until it resolves; a task href on an unexpected host is rejected
-// before the bearer token is sent to it.
-func TestSearchFolders_Polling(t *testing.T) {
-	original := client.ClmFolderSearchTaskPollInterval
-	client.ClmFolderSearchTaskPollInterval = time.Millisecond
-	defer func() { client.ClmFolderSearchTaskPollInterval = original }()
-
-	t.Run("polls until success", func(t *testing.T) {
-		srv, clmClient := clmtest.NewServer(t)
-		srv.SetPendingFolderSearchPolls(2)
-
-		folders, _, _, err := clmClient.SearchFolders(context.Background(), srv.FolderHref("folder-root"), client.PageOptions{})
-		if err != nil {
-			t.Fatalf("SearchFolders: %v", err)
-		}
-		if len(folders) != 2 {
-			t.Fatalf("expected the 2 folders under the root once the task resolves, got %d", len(folders))
-		}
-	})
-
-	t.Run("rejects a task href on an unexpected host", func(t *testing.T) {
-		srv, clmClient := clmtest.NewServer(t)
-		srv.SetPendingFolderSearchPolls(1)
-		srv.SetFolderSearchTaskHrefOverride("http://attacker.example.com/v2/acct-clm-test/foldersearchtasks/1")
-
-		_, _, _, err := clmClient.SearchFolders(context.Background(), srv.FolderHref("folder-root"), client.PageOptions{})
-		if err == nil || !strings.Contains(err.Error(), "refusing to send CLM credentials") {
-			t.Fatalf("expected a host-validation error, got %v", err)
-		}
-	})
-}
-
-// Every failed lookup returns an error that keeps the code of its HTTP status.
-func TestGetRootFolder_ErrorsKeepTheirStatusCode(t *testing.T) {
-	tests := []struct {
-		httpStatus int
-		errorCode  int
-		wantCode   codes.Code
-	}{
-		{http.StatusBadRequest, 0, codes.InvalidArgument},
-		{http.StatusForbidden, 0, codes.PermissionDenied},
-		{http.StatusNotFound, 0, codes.NotFound},
-		{http.StatusNotFound, 104, codes.NotFound},
-		{http.StatusInternalServerError, 0, codes.Unavailable},
-	}
-	for _, testCase := range tests {
-		t.Run(fmt.Sprintf("%d/%d", testCase.httpStatus, testCase.errorCode), func(t *testing.T) {
-			srv, clmClient := clmtest.NewServer(t)
-			srv.ForceSystemFolderError("root", testCase.httpStatus, testCase.errorCode)
-
-			folder, _, err := clmClient.GetRootFolder(context.Background())
-			if status.Code(err) != testCase.wantCode {
-				t.Fatalf("expected %v for HTTP %d with ErrorCode %d, got folder %+v, err %v", testCase.wantCode, testCase.httpStatus, testCase.errorCode, folder, err)
-			}
-		})
-	}
-}
-
-// A 404 from GetFolder and GetFolderFresh stays NotFound.
-func TestGetFolder_NotFoundStaysNotFound(t *testing.T) {
+func TestFindSystemFolder_AbsentTypeReturnsNil(t *testing.T) {
 	_, clmClient := clmtest.NewServer(t)
 
-	_, _, err := clmClient.GetFolder(context.Background(), "folder-does-not-exist", "Security")
+	folder, _, err := clmClient.FindSystemFolder(context.Background(), "home")
+	if err != nil {
+		t.Fatalf("FindSystemFolder: %v", err)
+	}
+	if folder != nil {
+		t.Errorf("expected no folder for a system folder type the account lacks, got %+v", folder)
+	}
+}
+
+// ErrorCode 108 means an absent type only on a 404.
+func TestFindSystemFolder_InvalidSystemFolderCodeWithoutNotFoundFails(t *testing.T) {
+	for _, httpStatus := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusInternalServerError} {
+		t.Run(strconv.Itoa(httpStatus), func(t *testing.T) {
+			srv, clmClient := clmtest.NewServer(t)
+			srv.ForceSystemFolderError("salesforce", httpStatus, 108)
+
+			folder, _, err := clmClient.FindSystemFolder(context.Background(), "salesforce")
+			if err == nil {
+				t.Fatalf("expected an error for ErrorCode 108 with HTTP %d, got folder %+v", httpStatus, folder)
+			}
+		})
+	}
+}
+
+func TestFindSystemFolder_NotFoundIsPermissionDenied(t *testing.T) {
+	srv, clmClient := clmtest.NewServer(t)
+	srv.ForceSystemFolderError("salesforce", http.StatusNotFound, 104)
+
+	_, _, err := clmClient.FindSystemFolder(context.Background(), "salesforce")
+	if status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("expected a PermissionDenied error, got %v", err)
+	}
+}
+
+func TestFindSystemFolder_ReturnsParentFolder(t *testing.T) {
+	srv, clmClient := clmtest.NewServer(t)
+	srv.SeedFolderTree()
+
+	otherSources, _, err := clmClient.FindSystemFolder(context.Background(), "other sources")
+	if err != nil {
+		t.Fatalf("FindSystemFolder(other sources): %v", err)
+	}
+	if otherSources == nil || otherSources.ParentFolder == nil || client.IDFromHref(otherSources.ParentFolder.Href) != "folder-root" {
+		t.Fatalf("expected other sources with parent folder-root, got %+v", otherSources)
+	}
+
+	home, _, err := clmClient.FindSystemFolder(context.Background(), "home")
+	if err != nil {
+		t.Fatalf("FindSystemFolder(home): %v", err)
+	}
+	if home == nil || home.ParentFolder != nil {
+		t.Fatalf("expected home with no parent folder, got %+v", home)
+	}
+}
+
+// GetFolder and GetFolderFresh return a 404 as NotFound.
+func TestGetFolder_NotFoundIsReturned(t *testing.T) {
+	_, clmClient := clmtest.NewServer(t)
+	ctx := context.Background()
+
+	_, _, err := clmClient.GetFolder(ctx, "folder-does-not-exist", "Security")
 	if status.Code(err) != codes.NotFound {
 		t.Fatalf("expected GetFolder to return NotFound, got %v", err)
 	}
 
-	_, _, err = clmClient.GetFolderFresh(context.Background(), "folder-does-not-exist", "Security")
+	_, _, err = clmClient.GetFolderFresh(ctx, "folder-does-not-exist", "Security")
 	if status.Code(err) != codes.NotFound {
 		t.Fatalf("expected GetFolderFresh to return NotFound, got %v", err)
+	}
+}
+
+func TestGetFolderWithSubfolders_NotFoundIsReturned(t *testing.T) {
+	_, clmClient := clmtest.NewServer(t)
+
+	_, _, _, err := clmClient.GetFolderWithSubfolders(context.Background(), "folder-does-not-exist")
+	if status.Code(err) != codes.NotFound {
+		t.Fatalf("expected GetFolderWithSubfolders to return NotFound, got %v", err)
+	}
+}
+
+// All expand values travel in one comma-separated param, as CLM documents.
+func TestGetFolderWithSubfolders_SendsOneExpandParam(t *testing.T) {
+	srv, clmClient := clmtest.NewServer(t)
+
+	if _, _, _, err := clmClient.GetFolderWithSubfolders(context.Background(), "folder-root"); err != nil {
+		t.Fatalf("GetFolderWithSubfolders: %v", err)
+	}
+
+	queries := srv.FolderReadQueries()
+	if len(queries) != 1 {
+		t.Fatalf("expected one folder read, got %d: %v", len(queries), queries)
+	}
+	params, err := url.ParseQuery(queries[0])
+	if err != nil {
+		t.Fatalf("ParseQuery(%q): %v", queries[0], err)
+	}
+	if len(params) != 1 || !slices.Equal(params["expand"], []string{"Folders,Security"}) {
+		t.Fatalf("expected exactly one expand=Folders,Security param, got raw query %q", queries[0])
+	}
+}
+
+func TestGetFolderWithSubfolders_ReturnsSecurityAndSubfolders(t *testing.T) {
+	srv, clmClient := clmtest.NewServer(t)
+	srv.SeedFolderTree()
+	ctx := context.Background()
+
+	contracts, _, _, err := clmClient.GetFolderWithSubfolders(ctx, "folder-contracts")
+	if err != nil {
+		t.Fatalf("GetFolderWithSubfolders(folder-contracts): %v", err)
+	}
+	if len(contracts.Security.Groups) != 2 || len(contracts.Security.Roles) != 6 || len(contracts.Security.Users) != 1 {
+		t.Errorf("expected the seeded security of folder-contracts, got %+v", contracts.Security)
+	}
+
+	root, complete, _, err := clmClient.GetFolderWithSubfolders(ctx, "folder-root")
+	if err != nil {
+		t.Fatalf("GetFolderWithSubfolders(folder-root): %v", err)
+	}
+	var gotIDs []string
+	for _, subfolder := range root.Folders.Items {
+		gotIDs = append(gotIDs, client.IDFromHref(subfolder.Href))
+	}
+	wantIDs := []string{"folder-templates", "folder-contracts", "folder-other-sources", "folder-agreements", "folder-company", "folder-trash"}
+	if !slices.Equal(gotIDs, wantIDs) || !complete {
+		t.Errorf("expected the complete subfolders %v, got %v (complete %v)", wantIDs, gotIDs, complete)
+	}
+}
+
+// The embedded page is complete only when it proves it: Items present, no Next, and Total equal to the item count.
+func TestGetFolderWithSubfolders_SubfoldersComplete(t *testing.T) {
+	tests := []struct {
+		name          string
+		folderID      string
+		omit          clmtest.ExpandedFoldersOmit
+		wantComplete  bool
+		wantItemCount int
+	}{
+		{"leaf", "folder-templates", clmtest.ExpandedFoldersOmitNothing, true, 0},
+		{"fewer subfolders than a page", "folder-company", clmtest.ExpandedFoldersOmitNothing, true, 10},
+		{"exactly one page of subfolders", "folder-salesforce", clmtest.ExpandedFoldersOmitNothing, true, 20},
+		{"more subfolders than a page", "folder-agreements", clmtest.ExpandedFoldersOmitNothing, false, 20},
+		{"Total omitted", "folder-company", clmtest.ExpandedFoldersOmitTotal, false, 10},
+		{"Folders omitted", "folder-templates", clmtest.ExpandedFoldersOmitCollection, false, 0},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			srv, clmClient := clmtest.NewServer(t)
+			srv.SeedFolderTree()
+			srv.SetExpandedFoldersOmit(testCase.omit)
+
+			folder, complete, _, err := clmClient.GetFolderWithSubfolders(context.Background(), testCase.folderID)
+			if err != nil {
+				t.Fatalf("GetFolderWithSubfolders: %v", err)
+			}
+			if complete != testCase.wantComplete || len(folder.Folders.Items) != testCase.wantItemCount {
+				t.Errorf("expected complete %v with %d embedded subfolders, got %v with %d", testCase.wantComplete, testCase.wantItemCount, complete, len(folder.Folders.Items))
+			}
+		})
 	}
 }
 

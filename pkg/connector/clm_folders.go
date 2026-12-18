@@ -9,7 +9,6 @@ import (
 	v2 "github.com/conductorone/baton-sdk/pb/c1/connector/v2"
 	"github.com/conductorone/baton-sdk/pkg/annotations"
 	"github.com/conductorone/baton-sdk/pkg/connectorbuilder"
-	"github.com/conductorone/baton-sdk/pkg/pagination"
 	"github.com/conductorone/baton-sdk/pkg/session"
 	"github.com/conductorone/baton-sdk/pkg/types/grant"
 	rs "github.com/conductorone/baton-sdk/pkg/types/resource"
@@ -30,6 +29,9 @@ const (
 	clmFolderPrincipalKindRole  = "role"
 	clmFolderPrincipalKindUser  = "user"
 )
+
+// clmFolderSecuritySessionPrefix namespaces the session keys holding each folder's security, written by List and read by Grants.
+const clmFolderSecuritySessionPrefix = "clm-folder-security"
 
 // The 5 grantable Baton entitlement slugs for CLM folder security, in ascending order
 // of access.
@@ -74,57 +76,98 @@ func (f *clmFolderBuilder) ResourceType(_ context.Context) *v2.ResourceType {
 	return clmFolderResourceType
 }
 
-// List returns the root folder on the first call, then one page of the root folder search per call.
-func (f *clmFolderBuilder) List(ctx context.Context, _ *v2.ResourceId, attr rs.SyncOpAttrs) ([]*v2.Resource, *rs.SyncOpResults, error) {
-	if attr.PageToken.Token == "" {
+// clmSystemFolderTypes are the system folder types that can sit outside the root folder's tree.
+var clmSystemFolderTypes = []string{"home", "other sources", "salesforce"}
+
+// List returns the root and system folders on the unparented call and a folder's direct
+// children otherwise.
+func (f *clmFolderBuilder) List(ctx context.Context, parentResourceID *v2.ResourceId, attr rs.SyncOpAttrs) ([]*v2.Resource, *rs.SyncOpResults, error) {
+	if parentResourceID == nil {
 		rootFolder, annos, err := f.client.GetRootFolder(ctx)
 		if err != nil {
 			return nil, nil, fmt.Errorf("baton-docusign: listing CLM folders: %w", err)
 		}
-		rootResource, err := parseIntoClmFolderResource(rootFolder)
+		rootResource, err := parseIntoClmFolderResource(rootFolder, nil)
 		if err != nil {
 			return nil, nil, err
 		}
 
-		bag := &pagination.Bag{}
-		bag.Push(pagination.PageState{ResourceTypeID: clmFolderResourceType.Id, ResourceID: rootFolder.Href})
-		nextPageToken, err := bag.Marshal()
+		topLevelResources := []*v2.Resource{rootResource}
+		emittedFolderIDs := map[string]bool{rootResource.Id.Resource: true}
+		for _, systemFolderType := range clmSystemFolderTypes {
+			systemFolder, systemFolderAnnos, err := f.client.FindSystemFolder(ctx, systemFolderType)
+			if err != nil {
+				return nil, nil, fmt.Errorf("baton-docusign: listing CLM folders: %w", err)
+			}
+			if systemFolder == nil {
+				logClmSystemFolderNotPresent(ctx, systemFolderType)
+				continue
+			}
+			annos = systemFolderAnnos
+			// Emitted with its real parent, so it syncs even if the walk never reaches that parent,
+			// and a walk that does reach it emits the same parent.
+			var systemFolderParentID *v2.ResourceId
+			if systemFolder.ParentFolder != nil {
+				systemFolderParentID = &v2.ResourceId{ResourceType: clmFolderResourceType.Id, Resource: clmIDFromHref(systemFolder.ParentFolder.Href)}
+			}
+			systemFolderResource, err := parseIntoClmFolderResource(systemFolder, systemFolderParentID)
+			if err != nil {
+				return nil, nil, err
+			}
+			if emittedFolderIDs[systemFolderResource.Id.Resource] {
+				continue
+			}
+			emittedFolderIDs[systemFolderResource.Id.Resource] = true
+			topLevelResources = append(topLevelResources, systemFolderResource)
+		}
+		return topLevelResources, &rs.SyncOpResults{Annotations: annos}, nil
+	}
+
+	var (
+		folders            []*client.ClmFolder
+		nextPageToken      string
+		annos              annotations.Annotations
+		subfoldersComplete bool
+		err                error
+	)
+	if attr.PageToken.Token == "" {
+		var parentFolder *client.ClmFolder
+		parentFolder, subfoldersComplete, annos, err = f.client.GetFolderWithSubfolders(ctx, parentResourceID.Resource)
+		if err != nil {
+			err = f.recheckFolderNotFound(ctx, parentResourceID.Resource, err)
+			return nil, nil, fmt.Errorf("baton-docusign: listing CLM folders: %w", err)
+		}
+		// Grants reads this instead of reading the folder again, so it is stored even when empty.
+		err = session.SetManyJSON(ctx, attr.Session, map[string]client.ClmFolderSecurity{parentResourceID.Resource: parentFolder.Security}, sessions.WithPrefix(clmFolderSecuritySessionPrefix))
+		if err != nil {
+			return nil, nil, fmt.Errorf("baton-docusign: storing security for CLM folder %s in the session store: %w", parentResourceID.Resource, err)
+		}
+		if subfoldersComplete {
+			folders = parentFolder.Folders.Items
+		}
+	}
+	if !subfoldersComplete {
+		folders, nextPageToken, annos, err = f.client.ListChildFolders(ctx, parentResourceID.Resource, client.PageOptions{
+			PageSize:  attr.PageToken.Size,
+			PageToken: attr.PageToken.Token,
+		})
 		if err != nil {
 			return nil, nil, fmt.Errorf("baton-docusign: listing CLM folders: %w", err)
 		}
-		return []*v2.Resource{rootResource}, &rs.SyncOpResults{Annotations: annos, NextPageToken: nextPageToken}, nil
-	}
-
-	bag, pageToken, err := parsePageToken(attr.PageToken.Token, &v2.ResourceId{ResourceType: clmFolderResourceType.Id})
-	if err != nil {
-		return nil, nil, fmt.Errorf("baton-docusign: listing CLM folders: %w", err)
-	}
-
-	folders, nextPageToken, annos, err := f.client.SearchFolders(ctx, bag.ResourceID(), client.PageOptions{
-		PageSize:  attr.PageToken.Size,
-		PageToken: pageToken,
-	})
-	if err != nil {
-		return nil, nil, fmt.Errorf("baton-docusign: listing CLM folders: %w", err)
 	}
 
 	resources := make([]*v2.Resource, 0, len(folders))
 	for _, folder := range folders {
-		folderResource, err := parseIntoClmFolderResource(folder)
+		folderResource, err := parseIntoClmFolderResource(folder, parentResourceID)
 		if err != nil {
 			return nil, nil, err
 		}
 		resources = append(resources, folderResource)
 	}
 
-	outToken, err := bag.NextToken(nextPageToken)
-	if err != nil {
-		return nil, nil, fmt.Errorf("baton-docusign: listing CLM folders: %w", err)
-	}
-
 	return resources, &rs.SyncOpResults{
 		Annotations:   annos,
-		NextPageToken: outToken,
+		NextPageToken: nextPageToken,
 	}, nil
 }
 
@@ -157,25 +200,26 @@ func (f *clmFolderBuilder) StaticEntitlements(_ context.Context, _ rs.SyncOpAttr
 // skipped, not approximated — see clmSlugForAccessType. Role entries are also skipped
 // when clm_role isn't synced, or when the role is neither shipped nor recorded by its List.
 func (f *clmFolderBuilder) Grants(ctx context.Context, folderResource *v2.Resource, attr rs.SyncOpAttrs) ([]*v2.Grant, *rs.SyncOpResults, error) {
-	folder, annos, err := f.client.GetFolder(ctx, folderResource.Id.Resource, "Security")
-	if status.Code(err) == codes.NotFound {
-		// CLM answers 404 for a missing folder and for one the caller can't see; a plain read tells a folder
-		// that is gone or no longer visible (skipped) from one whose security can't be read (fails the sync).
-		_, _, plainErr := f.client.GetFolderFresh(ctx, folderResource.Id.Resource)
-		switch {
-		case plainErr == nil:
-			err = uhttp.WrapErrors(codes.PermissionDenied, "CLM folder is readable but its security returned not found", err)
-		case status.Code(plainErr) != codes.NotFound:
-			err = fmt.Errorf("security returned not found and re-reading the folder failed: %w", plainErr)
-		}
-	}
+	folderID := folderResource.Id.Resource
+	storedSecurity, err := session.GetManyJSON[client.ClmFolderSecurity](ctx, attr.Session, []string{folderID}, sessions.WithPrefix(clmFolderSecuritySessionPrefix))
 	if err != nil {
-		return nil, nil, fmt.Errorf("baton-docusign: getting security for CLM folder %s: %w", folderResource.Id.Resource, err)
+		return nil, nil, fmt.Errorf("baton-docusign: reading security for CLM folder %s from the session store: %w", folderID, err)
+	}
+	security, found := storedSecurity[folderID]
+	var annos annotations.Annotations
+	if !found {
+		// Nothing is stored when the folder's List failed with NotFound or the release changed mid-sync.
+		folder, getAnnos, err := f.client.GetFolder(ctx, folderID, "Security")
+		if err != nil {
+			err = f.recheckFolderNotFound(ctx, folderID, err)
+			return nil, nil, fmt.Errorf("baton-docusign: getting security for CLM folder %s: %w", folderID, err)
+		}
+		security, annos = folder.Security, getAnnos
 	}
 
 	var grants []*v2.Grant
 
-	for _, entry := range folder.Security.Groups {
+	for _, entry := range security.Groups {
 		slug, ok := clmSlugForAccessType(entry.AccessType)
 		if !ok {
 			logSkippedFolderSecurityEntry(ctx, clmFolderPrincipalKindGroup, entry.AccessType,
@@ -194,7 +238,7 @@ func (f *clmFolderBuilder) Grants(ctx context.Context, folderResource *v2.Resour
 
 	var roleNames []string
 	if f.includeRoles {
-		for _, entry := range folder.Security.Roles {
+		for _, entry := range security.Roles {
 			if _, ok := clmSlugForAccessType(entry.AccessType); ok && entry.Item != "" && !clmIsKnownRole(entry.Item) {
 				roleNames = append(roleNames, entry.Item)
 			}
@@ -208,7 +252,7 @@ func (f *clmFolderBuilder) Grants(ctx context.Context, folderResource *v2.Resour
 		return nil, nil, fmt.Errorf("baton-docusign: reading synced CLM roles for folder %s: %w", folderResource.Id.Resource, err)
 	}
 
-	for _, entry := range folder.Security.Roles {
+	for _, entry := range security.Roles {
 		slug, ok := clmSlugForAccessType(entry.AccessType)
 		if !ok {
 			logSkippedFolderSecurityEntry(ctx, clmFolderPrincipalKindRole, entry.AccessType,
@@ -230,7 +274,7 @@ func (f *clmFolderBuilder) Grants(ctx context.Context, folderResource *v2.Resour
 		grants = append(grants, grant.NewGrant(folderResource, slug, principalID, grantOpts...))
 	}
 
-	for _, entry := range folder.Security.Users {
+	for _, entry := range security.Users {
 		slug, ok := clmSlugForAccessType(entry.AccessType)
 		if !ok {
 			logSkippedFolderSecurityEntry(ctx, clmFolderPrincipalKindUser, entry.AccessType,
@@ -242,6 +286,23 @@ func (f *clmFolderBuilder) Grants(ctx context.Context, folderResource *v2.Resour
 	}
 
 	return grants, &rs.SyncOpResults{Annotations: annos}, nil
+}
+
+// recheckFolderNotFound reads the folder plainly after a 404 on its subfolders or security, since CLM answers 404 for a
+// missing folder and for one the caller can't see; a readable folder fails the sync, a gone one stays NotFound and is skipped.
+func (f *clmFolderBuilder) recheckFolderNotFound(ctx context.Context, folderID string, err error) error {
+	if status.Code(err) != codes.NotFound {
+		return err
+	}
+	_, _, plainErr := f.client.GetFolderFresh(ctx, folderID)
+	switch {
+	case plainErr == nil:
+		return uhttp.WrapErrors(codes.PermissionDenied, "CLM folder is readable but its security returned not found", err)
+	case status.Code(plainErr) != codes.NotFound:
+		return fmt.Errorf("reading the folder returned not found and re-reading it failed: %w", plainErr)
+	default:
+		return err
+	}
 }
 
 // logSkippedFolderSecurityEntry Debug-logs an unmapped folder-security AccessType.
@@ -487,11 +548,13 @@ func newClmFolderBuilder(c *client.Client, includeRoles bool) *clmFolderBuilder 
 	}
 }
 
-func parseIntoClmFolderResource(folder *client.ClmFolder) (*v2.Resource, error) {
+func parseIntoClmFolderResource(folder *client.ClmFolder, parentResourceID *v2.ResourceId) (*v2.Resource, error) {
 	folderResource, err := rs.NewResource(
 		folder.Name,
 		clmFolderResourceType,
 		clmIDFromHref(folder.Href),
+		rs.WithParentResourceID(parentResourceID),
+		rs.WithAnnotation(&v2.ChildResourceType{ResourceTypeId: clmFolderResourceType.Id}),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("baton-docusign: failed to build CLM folder resource: %w", err)

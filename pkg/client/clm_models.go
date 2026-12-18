@@ -88,8 +88,17 @@ func (e *ClmAPIError) Error() string { return e.err.Error() }
 
 func (e *ClmAPIError) Unwrap() error { return e.err }
 
-// clmErrorCodeNotFound is CLM's generic "Not Found" ErrorCode, returned with HTTP 404.
-const clmErrorCodeNotFound = 104
+// CLM ErrorCodes this connector tells apart from a plain HTTP status.
+const (
+	clmErrorCodeNotFound            = 104 // generic "Not Found", returned with HTTP 404
+	clmErrorCodeInvalidSystemFolder = 108 // "Invalid System Folder"
+)
+
+// hasClmErrorCode reports whether err carries a CLM ErrorCode equal to errorCode.
+func hasClmErrorCode(err error, errorCode int) bool {
+	var apiErr *ClmAPIError
+	return errors.As(err, &apiErr) && apiErr.ErrorCode == errorCode
+}
 
 // IsClmNoWorkflowTaskGroupsError reports whether err from GET
 // .../members/{id}/workflowqueues is a 404 with ErrorCode 104 ("Workflow task groups not
@@ -100,10 +109,7 @@ const clmErrorCodeNotFound = 104
 // so callers treat a match as "no task groups" (see the README's CLM section). A 404
 // without ErrorCode 104 and every 401/403 don't match.
 func IsClmNoWorkflowTaskGroupsError(err error) bool {
-	var apiErr *ClmAPIError
-	return status.Code(err) == codes.NotFound &&
-		errors.As(err, &apiErr) &&
-		apiErr.ErrorCode == clmErrorCodeNotFound
+	return status.Code(err) == codes.NotFound && hasClmErrorCode(err, clmErrorCodeNotFound)
 }
 
 // ClmFolder represents a CLM Folder object.
@@ -121,6 +127,8 @@ type ClmFolder struct {
 	// Security is only populated when the request used ?expand=Security, and only
 	// reflects explicit assignments — not permissions inherited from a parent folder.
 	Security ClmFolderSecurity `json:"Security,omitempty"`
+	// Folders is only populated when the request used ?expand=Folders, and holds the first page of the folder's subfolders.
+	Folders ClmFolderPage `json:"Folders,omitempty"`
 }
 
 // ClmFolderRef is a lightweight folder reference (e.g. ParentFolder).
@@ -129,30 +137,10 @@ type ClmFolderRef struct {
 	Name string `json:"Name,omitempty"`
 }
 
-// ClmFolderPage is the paginated collection of ClmFolder (e.g. a folder search's result).
+// ClmFolderPage is the paginated collection of ClmFolder (e.g. a folder's child folders).
 type ClmFolderPage struct {
 	ClmPage
 	Items []*ClmFolder `json:"Items"`
-}
-
-// ClmFolderSearchTaskRequest is the body for POST .../foldersearchtasks. Title and IsInTrash are
-// always sent, even empty/false: {"Title": ""} is the request known to be accepted, and IsInTrash
-// false leaves trashed items out. Documented shape:
-// https://developers.docusign.com/docs/clm-api/reference/tasks/foldersearchtasks/post
-type ClmFolderSearchTaskRequest struct {
-	Title             string       `json:"Title"`
-	InFolder          ClmFolderRef `json:"InFolder"`
-	IncludeSubFolders bool         `json:"IncludeSubFolders"`
-	IsInTrash         bool         `json:"IsInTrash"`
-}
-
-// ClmFolderSearchTaskResponse is CLM's FolderSearchTasks response envelope, the same whether it
-// comes from the create POST or a poll GET on the task's own Href. Status is Title-Case
-// ("Success"/"Processing"), unlike ChangeSecurityTasks' lowercase one.
-type ClmFolderSearchTaskResponse struct {
-	Status string         `json:"Status"`
-	Href   string         `json:"Href"`
-	Result *ClmFolderPage `json:"Result,omitempty"`
 }
 
 // ClmChangeSecurityTaskResponse is CLM's ChangeSecurityTasks response envelope. The documented

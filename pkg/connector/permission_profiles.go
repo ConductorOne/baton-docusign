@@ -87,7 +87,7 @@ func (p *permissionProfilesBuilder) Grants(_ context.Context, _ *v2.Resource, _ 
 // Grant assigns a permission profile to a user by updating the user's profile.
 func (p *permissionProfilesBuilder) Grant(ctx context.Context, principal *v2.Resource, entitlement *v2.Entitlement) ([]*v2.Grant, annotations.Annotations, error) {
 	if principal.Id.ResourceType != userResourceType.Id {
-		return nil, nil, fmt.Errorf("invalid principal type: expected %s, got %s", userResourceType.Id, principal.Id.ResourceType)
+		return nil, nil, fmt.Errorf("baton-docusign: invalid principal type: expected %s, got %s", userResourceType.Id, principal.Id.ResourceType)
 	}
 
 	permissionProfileID := entitlement.Resource.Id.Resource
@@ -130,7 +130,7 @@ func (p *permissionProfilesBuilder) Revoke(ctx context.Context, grantObj *v2.Gra
 	// ambiguous-is-not-found path.
 	matchingProfiles := permissionProfilesByName(permissionProfiles, defaultPermissionProfileName)
 	if len(matchingProfiles) == 0 {
-		return profileAnnos, fmt.Errorf("default permission profile '%s' not found in account", defaultPermissionProfileName)
+		return profileAnnos, fmt.Errorf("baton-docusign: default permission profile '%s' not found in account", defaultPermissionProfileName)
 	}
 	defaultProfileID := matchingProfiles[0].PermissionProfileId
 	if len(matchingProfiles) > 1 {
@@ -144,7 +144,7 @@ func (p *permissionProfilesBuilder) Revoke(ctx context.Context, grantObj *v2.Gra
 	// This is not allowed as it's the minimum permission level.
 	if profileToRevokeID == defaultProfileID {
 		return profileAnnos, fmt.Errorf(
-			"cannot revoke the default '%s' profile (minimum permission level)",
+			"baton-docusign: cannot revoke the default '%s' profile (minimum permission level)",
 			defaultPermissionProfileName,
 		)
 	}
@@ -181,7 +181,7 @@ func parseIntoPermissionProfileResource(permissionProfile client.PermissionProfi
 		nil,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create permission profile resource: %w", err)
+		return nil, fmt.Errorf("baton-docusign: failed to create permission profile resource: %w", err)
 	}
 
 	return permissionResource, nil

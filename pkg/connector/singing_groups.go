@@ -139,7 +139,7 @@ func (g *signingGroupBuilder) Grants(ctx context.Context, groupResource *v2.Reso
 // Grant adds a user to a signing group by calling the UpdateSigningGroup API.
 func (g *signingGroupBuilder) Grant(ctx context.Context, principal *v2.Resource, entitlement *v2.Entitlement) ([]*v2.Grant, annotations.Annotations, error) {
 	if principal.Id.ResourceType != userResourceType.Id {
-		return nil, nil, fmt.Errorf("invalid principal type: expected %s, got %s", userResourceType.Id, principal.Id.ResourceType)
+		return nil, nil, fmt.Errorf("baton-docusign: invalid principal type: expected %s, got %s", userResourceType.Id, principal.Id.ResourceType)
 	}
 
 	signingGroupID := entitlement.Resource.Id.Resource

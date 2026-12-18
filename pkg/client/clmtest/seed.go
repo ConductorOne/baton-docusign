@@ -16,7 +16,6 @@ const (
 	roleFullSubscriberName = "FullSubscriber"
 	roleUnheldName         = "UnheldRole"
 	rootFolderID           = "folder-root"
-	trashFolderID          = "folder-trash"
 )
 
 // seed populates a freshly constructed Server with fixture data. Diversity matters
@@ -197,22 +196,25 @@ func (s *Server) addChildFolders(parentID, namePrefix string, count int) []strin
 }
 
 // SeedFolderTree adds a deep, wide tree under the root (one folder has two pages of children)
-// and a Home tree outside it, which a search under the root does not reach. Not in the default seed,
-// so other tests' folder counts don't change.
+// and a Home tree outside it to exercise the extra top-level path. Not in the default seed, so
+// other tests' folder counts don't change.
 func (s *Server) SeedFolderTree() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	s.addFolder("folder-other-sources", "Other Sources", rootFolderID)
 	s.addFolder("folder-salesforce", "Salesforce", "folder-other-sources")
+	s.systemFolderIDs["other sources"] = "folder-other-sources"
+	s.systemFolderIDs["salesforce"] = "folder-salesforce"
 
 	s.addFolder("folder-home", "Home", "")
 	s.addChildFolders("folder-home", "Personal", 3)
+	s.systemFolderIDs["home"] = "folder-home"
 	s.addFolder("folder-agreements", "Agreements", rootFolderID)
 	s.addFolder("folder-company", "Company", rootFolderID)
 
-	s.addFolder(trashFolderID, "Trash", rootFolderID)
-	s.addFolder("folder-trash-20261103", "20261103", trashFolderID)
+	s.addFolder("folder-trash", "Trash", rootFolderID)
+	s.addFolder("folder-trash-20261103", "20261103", "folder-trash")
 	s.addFolder("folder-trash-old-contracts", "Old Contracts", "folder-trash-20261103")
 
 	agreementIDs := s.addChildFolders("folder-agreements", "Agreement", 150)

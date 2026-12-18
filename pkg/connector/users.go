@@ -489,12 +489,12 @@ func (b *userBuilder) CreateAccount(
 
 	email, ok := pMap[profileFieldEmail].(string)
 	if !ok || email == "" {
-		return nil, nil, nil, fmt.Errorf("email is required")
+		return nil, nil, nil, fmt.Errorf("baton-docusign: email is required")
 	}
 
 	username, ok := pMap[profileFieldUsername].(string)
 	if !ok || username == "" {
-		return nil, nil, nil, fmt.Errorf("username is required")
+		return nil, nil, nil, fmt.Errorf("baton-docusign: username is required")
 	}
 
 	usersRequest := client.CreateUsersRequest{
@@ -509,7 +509,7 @@ func (b *userBuilder) CreateAccount(
 		return nil, nil, nil, fmt.Errorf("baton-docusign: failed to create user: %w", err)
 	}
 	if len(createdUsers.NewUsers) == 0 {
-		return nil, nil, nil, fmt.Errorf("no user returned from API")
+		return nil, nil, nil, fmt.Errorf("baton-docusign: no user returned from API")
 	}
 
 	for _, annon := range annotation {
@@ -518,7 +518,7 @@ func (b *userBuilder) CreateAccount(
 
 	created := createdUsers.NewUsers[0]
 	if created.ErrorDetails != nil {
-		return nil, nil, nil, fmt.Errorf("failed to create user: %s - %s",
+		return nil, nil, nil, fmt.Errorf("baton-docusign: failed to create user: %s - %s",
 			created.ErrorDetails.ErrorCode, created.ErrorDetails.Message)
 	}
 
@@ -540,7 +540,7 @@ func (b *userBuilder) CreateAccount(
 // Delete implements account deprovisioning for users.
 func (b *userBuilder) Delete(ctx context.Context, resourceId *v2.ResourceId) (annotations.Annotations, error) {
 	if resourceId.ResourceType != userResourceType.Id {
-		return nil, fmt.Errorf("invalid resource type: expected %s, got %s", userResourceType.Id, resourceId.ResourceType)
+		return nil, fmt.Errorf("baton-docusign: invalid resource type: expected %s, got %s", userResourceType.Id, resourceId.ResourceType)
 	}
 
 	userId := resourceId.Resource
@@ -556,13 +556,13 @@ func (b *userBuilder) Delete(ctx context.Context, resourceId *v2.ResourceId) (an
 	}
 
 	if response == nil {
-		return annotation, fmt.Errorf("unexpected nil response when deleting user %s", userId)
+		return annotation, fmt.Errorf("baton-docusign: unexpected nil response when deleting user %s", userId)
 	}
 
 	if len(response.Users) > 0 {
 		deletedUser := response.Users[0]
 		if deletedUser.ErrorDetails != nil {
-			return annotation, fmt.Errorf("failed to delete user %s: %s - %s",
+			return annotation, fmt.Errorf("baton-docusign: failed to delete user %s: %s - %s",
 				userId, deletedUser.ErrorDetails.ErrorCode, deletedUser.ErrorDetails.Message)
 		}
 	}
