@@ -145,9 +145,15 @@ upfront CLM-readiness check runs once, before any resource type's `List()` and b
 platform filter is applied to anything — a known, reviewed, and deliberately accepted gap,
 not an oversight.
 
-Within `List()`, the CLM builders have no CLM-availability checks of their own: once
-`Validate()` has passed, they propagate API errors like any other resource type, apart from
-the CLM cases described below.
+Within `List()` itself (once `Validate()` has passed and a sync is actually running), none
+of the 6 CLM resource types carry their own CLM-availability tolerance logic —
+`Connector.Validate()`'s upfront `EnsureClmReady()` gate (see above) handles it once,
+before any CLM builder's `List()` executes. `clm_member`, `clm_role`, `clm_group`,
+`clm_permission_set`, `clm_folder`, and `clm_workflow_queue` all behave identically here:
+if `Validate()` passed, their `List()`
+bodies just call the API (`clm_role` reads the members list) and propagate the errors
+that come back, same as any other resource type, apart from the CLM 404 cases described
+below.
 
 CLM permission sets sync for visibility only — DocuSign's CLM API has no endpoint to
 assign or unassign a permission set, so they cannot be granted or revoked through this
@@ -188,24 +194,27 @@ treated as "this member has no workflow queues" and returns empty grants. To avo
 information, make sure the authenticated user has the CLM permissions required to view
 every member's workflow queues (task groups).
 
-**Folders.** The connector syncs the root folder and finds the folders below it with a CLM folder
-search, subfolders included. The connector relies on that search to return every folder below the
-root folder. Folders sync as a flat list with no parent folder, and trashed folders are not
-synced. Folder grants come from each folder's explicit security; access inherited
-from a parent folder does not appear as a grant. The authenticated user must be able to read every
-folder from the root folder down. A 404 from the root folder or from listing folders fails the sync.
-When reading a listed folder's security answers 404, the connector reads the folder again without
-its security: if that also answers 404, the folder's grants are skipped with a warning and C1
-removes them until a later sync reads them (a credential that lost access looks the same as a
-deleted folder; many such folders stop the sync instead); if that read succeeds, the sync fails; if
-it returns any other error, the sync retries or fails.
+**Folder permissions.** The authenticated user must be able to read every CLM folder from
+the root folder down, plus the `home`, `other sources` and `salesforce` system folders if the
+account has them. If it can't read the root folder, or CLM rejects a system folder lookup with
+anything other than a 404 with CLM error code 108 ("Invalid System Folder"), the sync fails. If
+CLM answers 404 for a folder and the folder can't be read at all either, the folder is skipped
+with a warning and C1 removes its grants and the folders below it, at every depth, until a later
+sync reads them (a credential that lost access looks the same as a deleted folder; many such
+folders stop the sync instead). If the folder can still be read, the sync fails, and so does a
+404 while listing its subfolders. Any other error is returned, so the sync retries or fails.
 
-Syncing folders costs about one CLM API call per folder (to read its security), one call per 100
-folders listed and one for the root folder: at least 1,516 calls for 1,500 folders. CLM's
+C1 syncs every CLM folder reachable from the root folder, at any depth, plus the
+home, other sources and salesforce system folders, if the account has them, and everything
+below them. Folders in CLM's Trash folder are not filtered out. Folder grants come from each
+folder's explicit security; access inherited from a parent folder does not appear as a grant.
+
+The folder walk makes about one CLM API call per folder (the folder with its subfolders and its
+security), plus one per page of 100 subfolders for a folder whose subfolders don't all come back
+with it: at least 1,500 calls for 1,500 folders. CLM's
 [documented limits](https://developers.docusign.com/docs/clm-api/clm101/rules-and-limits) are
 6,250 calls per 15-minute interval and an hourly cap, both per account, so the other CLM
-resource types and other CLM integrations on the account draw from the same budget. At that
-limit, the security reads for 25,000 folders alone need at least four 15-minute intervals.
+resource types and other CLM integrations on the account draw from the same budget.
 
 The CLM Object API's base URL is resolved via a separate account discovery call
 (`GET /api/v2/{accountId}/account` on `auth.springcm.com`/`authuat.springcm.com`,

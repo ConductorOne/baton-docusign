@@ -3,7 +3,6 @@ package client
 import (
 	"encoding/json"
 	"net/url"
-	"strings"
 	"testing"
 )
 
@@ -35,7 +34,7 @@ func TestGetClmNextToken_ComputesFromRequestNotResponse(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := getClmNextToken(tt.requested, tt.itemCount, tt.hasNext, tt.total, "")
+			got, err := getClmNextToken(tt.requested, tt.itemCount, tt.hasNext, tt.total)
 			if err != nil {
 				t.Fatalf("getClmNextToken: %v", err)
 			}
@@ -63,7 +62,7 @@ func TestGetClmNextToken_ComputesFromRequestNotResponse(t *testing.T) {
 // multiple of the page size, a full page landing exactly on Total stops immediately —
 // no need to wait for an empty page in this case, since Total confirms it.
 func TestGetClmNextToken_ExactBoundaryDoesNotLoop(t *testing.T) {
-	got, err := getClmNextToken(clmRequestedPage{Offset: 100, PageSize: 100}, 100, false, 200, "")
+	got, err := getClmNextToken(clmRequestedPage{Offset: 100, PageSize: 100}, 100, false, 200)
 	if err != nil {
 		t.Fatalf("getClmNextToken: %v", err)
 	}
@@ -72,12 +71,33 @@ func TestGetClmNextToken_ExactBoundaryDoesNotLoop(t *testing.T) {
 	}
 }
 
-// TestGetClmNextToken_CapsRunawayPagination pins maxClmListPages: with no Total, the cap fires from
-// either the request count or the offset floor; with a known Total it never fires.
+// TestGetClmNextToken_CapsRunawayPagination is a regression test for a scenario raised
+// in review: if a CLM list endpoint ignores pageSortParams.offset (always returning a
+// full page) and Total is unpopulated, nextOffset advances in this function's own
+// accounting forever even though the server-side data never changes — unlike
+// GetMemberGroups, these SDK-driven paths have no way to detect the response itself
+// isn't advancing (the SDK drives one page per call, with no cross-call memory beyond
+// the token), so maxClmListPages is the only local safeguard. This confirms the cap
+// actually fires — a real regression here would otherwise page forever, not just
+// return a wrong answer, so it's worth a dedicated test even though the earlier
+// table test already covers the "does not terminate" branches this reaches through.
+//
+// The cap uses the larger of two independent estimates (see getClmNextToken's doc):
+// requested.Requests, an actual per-request counter carried in the token, and
+// nextOffset/PageSize, a floor recoverable from Offset alone with no history. Each
+// sub-test below targets the scenario the other estimate alone would miss:
+//   - "reaches the cap through normal advancement" / "does not fire just below the
+//     cap": full pages, where both estimates agree — the ordinary case.
+//   - "fires from a resumed request with no persisted page history": Requests is 0
+//     (a pre-cap or round-tripped token), so only the offset floor catches it.
+//   - "fires from a short-page runaway that the offset floor alone would miss": pages
+//     far short of PageSize kept alive by hasNext, so nextOffset advances by far less
+//     than PageSize per request — the offset floor alone would let this run up to
+//     PageSize times longer than intended; only requested.Requests catches it promptly.
 func TestGetClmNextToken_CapsRunawayPagination(t *testing.T) {
 	t.Run("reaches the cap through normal advancement", func(t *testing.T) {
 		requested := clmRequestedPage{Offset: (maxClmListPages - 1) * 100, PageSize: 100}
-		_, err := getClmNextToken(requested, 100, false, 0, "")
+		_, err := getClmNextToken(requested, 100, false, 0)
 		if err == nil {
 			t.Fatal("expected an error once maxClmListPages is reached, got nil")
 		}
@@ -85,7 +105,7 @@ func TestGetClmNextToken_CapsRunawayPagination(t *testing.T) {
 
 	t.Run("does not fire just below the cap", func(t *testing.T) {
 		requested := clmRequestedPage{Offset: (maxClmListPages - 2) * 100, PageSize: 100}
-		got, err := getClmNextToken(requested, 100, false, 0, "")
+		got, err := getClmNextToken(requested, 100, false, 0)
 		if err != nil {
 			t.Fatalf("expected no error just below the cap, got: %v", err)
 		}
@@ -98,7 +118,7 @@ func TestGetClmNextToken_CapsRunawayPagination(t *testing.T) {
 		// Offset alone, with Requests at its zero value (as a pre-cap or
 		// round-tripped token would decode to), must still trigger the cap.
 		requested := clmRequestedPage{Offset: maxClmListPages * 100, PageSize: 100}
-		_, err := getClmNextToken(requested, 100, false, 0, "")
+		_, err := getClmNextToken(requested, 100, false, 0)
 		if err == nil {
 			t.Fatal("expected the cap to fire from Offset alone, got nil error")
 		}
@@ -111,30 +131,9 @@ func TestGetClmNextToken_CapsRunawayPagination(t *testing.T) {
 		// requested.Requests to reach the same cap. Set Requests to exactly one below
 		// the cap to isolate that it alone is what trips it here.
 		requested := clmRequestedPage{Offset: maxClmListPages - 1, PageSize: 100, Requests: maxClmListPages - 1}
-		_, err := getClmNextToken(requested, 1, true, 0, "")
+		_, err := getClmNextToken(requested, 1, true, 0)
 		if err == nil {
 			t.Fatal("expected the request-count estimate to trip the cap even though the offset floor would not have")
-		}
-	})
-
-	t.Run("does not fire past the cap when Total is known, and ends at Total", func(t *testing.T) {
-		total := (maxClmListPages + 5) * 100
-		pastCap := clmRequestedPage{Offset: maxClmListPages * 100, PageSize: 100, Requests: maxClmListPages}
-		got, err := getClmNextToken(pastCap, 100, false, total, "")
-		if err != nil {
-			t.Fatalf("expected no error past the cap with a known Total, got: %v", err)
-		}
-		if got == "" {
-			t.Fatal("expected a continuation token past the cap with a known Total, got empty")
-		}
-
-		lastPage := clmRequestedPage{Offset: total - 100, PageSize: 100, Requests: maxClmListPages + 4}
-		got, err = getClmNextToken(lastPage, 100, false, total, "")
-		if err != nil {
-			t.Fatalf("getClmNextToken: %v", err)
-		}
-		if got != "" {
-			t.Fatalf("expected termination at Total, got %q", got)
 		}
 	})
 }
@@ -154,110 +153,15 @@ func rawJSONFields(t *testing.T, fields map[string]any) map[string]json.RawMessa
 	return out
 }
 
-// An empty folder search page fails only while Total says folders remain past its offset.
-func TestClmFolderSearchEndedEarly(t *testing.T) {
-	tests := []struct {
-		name      string
-		offset    int
-		itemCount int
-		total     int
-		wantErr   bool
-	}{
-		{"empty scope", 0, 0, 0, false},
-		{"empty first page below total", 0, 0, 3, true},
-		{"full last page", 0, 5, 5, false},
-		{"empty page at total", 100, 0, 100, false},
-		{"empty page past a total that shrank", 200, 0, 150, false},
-		{"empty page below total", 100, 0, 101, true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := clmFolderSearchEndedEarly(clmRequestedPage{Offset: tt.offset, PageSize: 100}, tt.itemCount, tt.total)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("expected error %t, got %v", tt.wantErr, err)
-			}
-		})
-	}
-}
-
-// A Total the page's Next link contradicts is lifted past the next offset, so the search keeps paging
-// until the page cap past Total, where it errors; no Next, or no Total, leaves it alone.
-func TestClmFolderSearchTotal(t *testing.T) {
-	tests := []struct {
-		name      string
-		offset    int
-		itemCount int
-		hasNext   bool
-		total     int
-		want      int
-		wantErr   bool
-	}{
-		{"next at a capped total", 900, 100, true, 1000, 1001, false},
-		{"no next keeps total", 900, 100, false, 1000, 1000, false},
-		{"next below total keeps total", 0, 100, true, 1000, 1000, false},
-		{"next past total with a partial page", 1000, 50, true, 1000, 1051, false},
-		{"next with no total stays 0", 0, 100, true, 0, 0, false},
-		{"next just inside the page cap past total", 99900, 100, true, 100, 100001, false},
-		{"next at the page cap past total errors", 100000, 100, true, 100, 0, true},
-		{"empty scope", 0, 0, false, 0, 0, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := clmFolderSearchTotal(clmRequestedPage{Offset: tt.offset, PageSize: 100}, tt.itemCount, tt.hasNext, tt.total)
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("expected error %t, got %v", tt.wantErr, err)
-			}
-			if got != tt.want {
-				t.Errorf("expected total %d, got %d", tt.want, got)
-			}
-		})
-	}
-}
-
-// A search whose last page of a correct Total carries Next keeps paging, and ends there without it;
-// one that keeps sending Next to the page cap past Total fails with its own error.
-func TestClmFolderSearchTotal_FeedsGetClmNextToken(t *testing.T) {
-	requested := clmRequestedPage{Offset: 99900, PageSize: 100}
-
-	t.Run("next at a correct total continues", func(t *testing.T) {
-		total, err := clmFolderSearchTotal(requested, 100, true, 100000)
-		if err != nil {
-			t.Fatalf("clmFolderSearchTotal: %v", err)
-		}
-		got, err := getClmNextToken(requested, 100, true, total, "")
-		if err != nil {
-			t.Fatalf("getClmNextToken: %v", err)
-		}
-		if got == "" {
-			t.Fatal("expected a continuation token while CLM sends Next, got empty")
-		}
-	})
-
-	t.Run("no next at a correct total ends", func(t *testing.T) {
-		total, err := clmFolderSearchTotal(requested, 100, false, 100000)
-		if err != nil {
-			t.Fatalf("clmFolderSearchTotal: %v", err)
-		}
-		got, err := getClmNextToken(requested, 100, false, total, "")
-		if err != nil {
-			t.Fatalf("getClmNextToken: %v", err)
-		}
-		if got != "" {
-			t.Fatalf("expected termination at Total, got %q", got)
-		}
-	})
-
-	t.Run("next at the page cap past total fails", func(t *testing.T) {
-		farPast := clmRequestedPage{Offset: 100000, PageSize: 100}
-		_, err := clmFolderSearchTotal(farPast, 100, true, 100)
-		if err == nil || !strings.Contains(err.Error(), "kept sending Next") {
-			t.Fatalf("expected a kept-sending-Next error once the search pages maxClmListPages beyond Total, got %v", err)
-		}
-	})
-}
-
-// The CLM discovery response schema isn't documented, so the base URL is read from any recognized
-// field name, and a response without one fails instead of resolving to an empty URL.
+// TestClmExtractBaseURLField_FindsRecognizedFieldRegardlessOfShape is a regression
+// test for the api_base_url resolution finding raised in review: the CLM account
+// discovery endpoint's exact response schema was not available when this was written,
+// so ensureClmInitialized must recognize the base URL under any of several plausible
+// CLM-specific field names rather than assuming one specific shape, and must fail
+// clearly rather than silently resolving to an empty string when none of them are
+// present. Generic names like "BaseUrl"/"base_url" are deliberately not candidates —
+// see clmBaseURLCandidateFields's doc for why matching one could silently misroute
+// CLM traffic instead of failing loudly.
 func TestClmExtractBaseURLField_FindsRecognizedFieldRegardlessOfShape(t *testing.T) {
 	tests := []struct {
 		name    string
