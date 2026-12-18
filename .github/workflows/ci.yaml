@@ -59,9 +59,9 @@ jobs:
       - name: Build baton-docusign
         run: go build ./cmd/baton-docusign
       - name: Get baton
-        uses: ConductorOne/github-workflows/actions/get-baton@v3
+        uses: ConductorOne/github-workflows/actions/get-baton@v4
       - name: Grant/revoke group test
-        uses: ConductorOne/github-workflows/actions/sync-test@v3
+        uses: ConductorOne/github-workflows/actions/sync-test@v4
         with:
           connector: ./baton-docusign
           baton-entitlement: "${{ vars.TEST_GROUP_ENTITLEMENT }}"
@@ -94,9 +94,9 @@ jobs:
       - name: Build baton-docusign
         run: go build ./cmd/baton-docusign
       - name: Get baton
-        uses: ConductorOne/github-workflows/actions/get-baton@v3
+        uses: ConductorOne/github-workflows/actions/get-baton@v4
       - name: Grant/revoke signing group test
-        uses: ConductorOne/github-workflows/actions/sync-test@v3
+        uses: ConductorOne/github-workflows/actions/sync-test@v4
         with:
           connector: ./baton-docusign
           baton-entitlement: "${{ vars.TEST_SIGNING_GROUP_ENTITLEMENT }}"
@@ -126,9 +126,9 @@ jobs:
       - name: Build baton-docusign
         run: go build ./cmd/baton-docusign
       - name: Get baton
-        uses: ConductorOne/github-workflows/actions/get-baton@v3
+        uses: ConductorOne/github-workflows/actions/get-baton@v4
       - name: Grant/revoke permission profile test
-        uses: ConductorOne/github-workflows/actions/sync-test@v3
+        uses: ConductorOne/github-workflows/actions/sync-test@v4
         with:
           connector: ./baton-docusign
           baton-entitlement: "${{ vars.TEST_PERMISSION_PROFILE_ENTITLEMENT }}"
@@ -171,7 +171,7 @@ jobs:
           done
           echo "CLM mock did not start" && exit 1
       - name: Get baton
-        uses: ConductorOne/github-workflows/actions/get-baton@v3
+        uses: ConductorOne/github-workflows/actions/get-baton@v4
       - name: Sync CLM members, roles and folders
         run: ./baton-docusign -f sync.c1z
       - name: Check member-to-role and folder-to-role grants
@@ -180,3 +180,9 @@ jobs:
           jq -e '[.grants[] | select(.grant.entitlement.id | test("^clm_role:.+:assigned$"))] | length > 0' grants.json
           jq -e '[.grants[] | select(.grant.principal.id.resourceType == "clm_role" and (.grant.entitlement.id | startswith("clm_folder:")))] | length > 0' grants.json
           jq -e '[.grants[] | select(.grant.principal.id.resourceType == "clm_member" and (.grant.entitlement.id | startswith("clm_folder:")) and ((.grant.sources.sources // {}) | keys | any(startswith("clm_role:"))))] | length > 0' grants.json
+      - name: Check folder discovery
+        run: |
+          baton resources -f sync.c1z --output-format json > resources.json
+          # 354 = the default seed's 3 folders + the 351 SeedFolderTree adds, Home included.
+          jq -e '[.resources[] | select(.resource.id.resourceType == "clm_folder")] | length == 354' resources.json
+          jq -e '[.resources[] | select(.resource.id.resourceType == "clm_folder" and .resource.id.resource == "folder-salesforce" and .resource.parentResourceId.resource == "folder-other-sources")] | length == 1' resources.json

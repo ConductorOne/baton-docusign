@@ -6,29 +6,12 @@ import (
 	"testing"
 )
 
-// TestGetClmNextToken_ComputesFromRequestNotResponse is a regression test covering
-// failure modes raised in review, none of which were confirmed against a live CLM
-// account:
+// TestGetClmNextToken_ComputesFromRequestNotResponse pins getClmNextToken's stop rules:
 //
-//  1. getClmNextToken used to derive the next offset from the response's own Offset
-//     field. If the API doesn't echo that back accurately, the token never advances,
-//     looping the SDK's own pagination driver indefinitely. Deriving nextOffset from
-//     the request instead of the response fixes that specific case; maxClmListPages
-//     (see TestGetClmNextToken_CapsRunawayPagination) is the backstop for the more
-//     general case where the API ignores the offset entirely.
-//  2. Trusting the response's Total field to decide when to stop risks the opposite
-//     failure: if Total is zero or absent, terminating as soon as
-//     requestOffset+itemCount >= total (i.e. immediately, since total is 0) would
-//     silently drop every resource beyond page one.
-//  3. A short page (fewer items than requested) normally means "last page" — the
-//     common case for REST APIs that honor the requested limit — so it stops
-//     pagination unless hasNext (the response's own Next field, non-empty) explicitly
-//     says otherwise. An earlier version instead kept paginating on any short page
-//     whenever Total was unreliable, which traded that hypothetical risk for a more
-//     concrete one: the extra request it issued past a short page targets an
-//     out-of-range offset, and if the API rejects that with a 4xx instead of an empty
-//     200, the whole sync would fail on what was otherwise a complete, successful
-//     result — flagged in review by two reviewers independently.
+//  1. The next offset comes from the request, not the response's Offset, so a response
+//     that doesn't echo it back can't stall the token.
+//  2. A zero or absent Total doesn't end listing after page one.
+//  3. A short page ends listing unless Next or a positive Total says there is more.
 func TestGetClmNextToken_ComputesFromRequestNotResponse(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -51,7 +34,7 @@ func TestGetClmNextToken_ComputesFromRequestNotResponse(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := getClmNextToken(tt.requested, tt.itemCount, tt.hasNext, tt.total, "")
+			got, err := getClmNextToken(tt.requested, tt.itemCount, tt.hasNext, tt.total)
 			if err != nil {
 				t.Fatalf("getClmNextToken: %v", err)
 			}
@@ -79,7 +62,7 @@ func TestGetClmNextToken_ComputesFromRequestNotResponse(t *testing.T) {
 // multiple of the page size, a full page landing exactly on Total stops immediately —
 // no need to wait for an empty page in this case, since Total confirms it.
 func TestGetClmNextToken_ExactBoundaryDoesNotLoop(t *testing.T) {
-	got, err := getClmNextToken(clmRequestedPage{Offset: 100, PageSize: 100}, 100, false, 200, "")
+	got, err := getClmNextToken(clmRequestedPage{Offset: 100, PageSize: 100}, 100, false, 200)
 	if err != nil {
 		t.Fatalf("getClmNextToken: %v", err)
 	}
@@ -114,7 +97,7 @@ func TestGetClmNextToken_ExactBoundaryDoesNotLoop(t *testing.T) {
 func TestGetClmNextToken_CapsRunawayPagination(t *testing.T) {
 	t.Run("reaches the cap through normal advancement", func(t *testing.T) {
 		requested := clmRequestedPage{Offset: (maxClmListPages - 1) * 100, PageSize: 100}
-		_, err := getClmNextToken(requested, 100, false, 0, "")
+		_, err := getClmNextToken(requested, 100, false, 0)
 		if err == nil {
 			t.Fatal("expected an error once maxClmListPages is reached, got nil")
 		}
@@ -122,7 +105,7 @@ func TestGetClmNextToken_CapsRunawayPagination(t *testing.T) {
 
 	t.Run("does not fire just below the cap", func(t *testing.T) {
 		requested := clmRequestedPage{Offset: (maxClmListPages - 2) * 100, PageSize: 100}
-		got, err := getClmNextToken(requested, 100, false, 0, "")
+		got, err := getClmNextToken(requested, 100, false, 0)
 		if err != nil {
 			t.Fatalf("expected no error just below the cap, got: %v", err)
 		}
@@ -135,7 +118,7 @@ func TestGetClmNextToken_CapsRunawayPagination(t *testing.T) {
 		// Offset alone, with Requests at its zero value (as a pre-cap or
 		// round-tripped token would decode to), must still trigger the cap.
 		requested := clmRequestedPage{Offset: maxClmListPages * 100, PageSize: 100}
-		_, err := getClmNextToken(requested, 100, false, 0, "")
+		_, err := getClmNextToken(requested, 100, false, 0)
 		if err == nil {
 			t.Fatal("expected the cap to fire from Offset alone, got nil error")
 		}
@@ -148,7 +131,7 @@ func TestGetClmNextToken_CapsRunawayPagination(t *testing.T) {
 		// requested.Requests to reach the same cap. Set Requests to exactly one below
 		// the cap to isolate that it alone is what trips it here.
 		requested := clmRequestedPage{Offset: maxClmListPages - 1, PageSize: 100, Requests: maxClmListPages - 1}
-		_, err := getClmNextToken(requested, 1, true, 0, "")
+		_, err := getClmNextToken(requested, 1, true, 0)
 		if err == nil {
 			t.Fatal("expected the request-count estimate to trip the cap even though the offset floor would not have")
 		}
@@ -217,9 +200,9 @@ func TestClmExtractBaseURLField_FindsRecognizedFieldRegardlessOfShape(t *testing
 	}
 }
 
-// TestValidateClmURL is a regression test for a review finding: an exact-host check
+// TestValidateClmURL pins the domain-family check: an exact-host check
 // against the discovered CLM base URL would hard-fail every Task API call the first
-// time CLM legitimately serves a task/result href from a sibling host — this package's
+// time CLM legitimately serves a task href from a sibling host — this package's
 // own confirmed base-URL-resolution flow already spans two unrelated domains
 // (*.clm.docusign.net for the Object API, auth.springcm.com for discovery), so
 // validateClmURL checks domain family instead of exact host equality.
@@ -231,12 +214,12 @@ func TestValidateClmURL(t *testing.T) {
 		rawURL  string
 		wantErr bool
 	}{
-		{"exact host match", "https://api.na1.clm.docusign.net/v2/acct/foldersearchtasks/1", false},
-		{"sibling docusign.net host", "https://tasks.na2.clm.docusign.net/v2/acct/foldersearchtasks/1", false},
-		{"springcm.com sibling (CLM's other confirmed domain)", "https://auth.springcm.com/v2/acct/foldersearchtasks/1", false},
-		{"unrelated host", "https://attacker.example.com/v2/acct/foldersearchtasks/1", true},
+		{"exact host match", "https://api.na1.clm.docusign.net/v2/acct/changesecuritytasks/1", false},
+		{"sibling docusign.net host", "https://tasks.na2.clm.docusign.net/v2/acct/changesecuritytasks/1", false},
+		{"springcm.com sibling (CLM's other confirmed domain)", "https://auth.springcm.com/v2/acct/changesecuritytasks/1", false},
+		{"unrelated host", "https://attacker.example.com/v2/acct/changesecuritytasks/1", true},
 		{"docusign.net as a suffix of an unrelated domain is not a match", "https://evil-docusign.net.attacker.com/x", true},
-		{"scheme mismatch", "http://api.na1.clm.docusign.net/v2/acct/foldersearchtasks/1", true},
+		{"scheme mismatch", "http://api.na1.clm.docusign.net/v2/acct/changesecuritytasks/1", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -257,7 +240,7 @@ func TestValidateClmURL(t *testing.T) {
 	// through.
 	t.Run("exact-match branch rejects a same-host different-port href", func(t *testing.T) {
 		mockClient := &Client{clmBaseURI: "http://127.0.0.1:5000"}
-		u, err := url.Parse("http://127.0.0.1:9999/v2/acct/foldersearchtasks/1")
+		u, err := url.Parse("http://127.0.0.1:9999/v2/acct/changesecuritytasks/1")
 		if err != nil {
 			t.Fatalf("url.Parse: %v", err)
 		}
