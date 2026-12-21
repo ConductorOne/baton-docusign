@@ -145,15 +145,8 @@ upfront CLM-readiness check runs once, before any resource type's `List()` and b
 platform filter is applied to anything — a known, reviewed, and deliberately accepted gap,
 not an oversight.
 
-Within `List()` itself (once `Validate()` has passed and a sync is actually running), none
-of the 6 CLM resource types carry their own CLM-availability tolerance logic —
-`Connector.Validate()`'s upfront `EnsureClmReady()` gate (see above) handles it once,
-before any CLM builder's `List()` executes. `clm_member`, `clm_role`, `clm_group`,
-`clm_permission_set`, `clm_folder`, and `clm_workflow_queue` all behave identically here:
-if `Validate()` passed, their `List()`
-bodies just call the API (`clm_role` reads the members list) and propagate the errors
-that come back, same as any other resource type, apart from the CLM 404 cases described
-below.
+Once `Validate()` has passed, the CLM resource types' `List()` calls return API errors like
+any other resource type's, apart from the CLM 404 cases described below.
 
 CLM permission sets sync for visibility only — DocuSign's CLM API has no endpoint to
 assign or unassign a permission set, so they cannot be granted or revoked through this
@@ -197,21 +190,22 @@ every member's workflow queues (task groups).
 **Folder permissions.** The authenticated user must be able to read every CLM folder from
 the root folder down, plus the `home`, `other sources` and `salesforce` system folders if the
 account has them. If it can't read the root folder, or CLM rejects a system folder lookup with
-anything other than a 404 with CLM error code 108 ("Invalid System Folder"), the sync fails. If
-CLM answers 404 for a folder and the folder can't be read at all either, the folder is skipped
-with a warning and C1 removes its grants and the folders below it, at every depth, until a later
-sync reads them (a credential that lost access looks the same as a deleted folder; many such
-folders stop the sync instead). If the folder can still be read, the sync fails, and so does a
-404 while listing its subfolders. Any other error is returned, so the sync retries or fails.
+anything other than a 404 with CLM error code 108 ("Invalid System Folder"), the sync fails. A
+404 reading a folder, its subfolders or its security also fails the sync, since CLM answers 404
+both for a folder the credential can't see and for one deleted while the sync runs. If the folder
+whose ID the error shows still exists, give the credential read access to it. Any other error is
+returned, so the sync retries or fails.
 
 C1 syncs every CLM folder reachable from the root folder, at any depth, plus the
 home, other sources and salesforce system folders, if the account has them, and everything
 below them. Folders in CLM's Trash folder are not filtered out. Folder grants come from each
 folder's explicit security; access inherited from a parent folder does not appear as a grant.
 
-The folder walk makes about one CLM API call per folder (the folder with its subfolders and its
-security), plus one per page of 100 subfolders for a folder whose subfolders don't all come back
-with it: at least 1,500 calls for 1,500 folders. CLM's
+The folder walk makes four lookups (the root folder and the three system folders), then one CLM
+API call per folder (the folder with its subfolders and its security), plus one per page of 100
+subfolders for a folder whose subfolders don't all come back with it, and one more for a folder
+whose security doesn't come back with it: at least 1,504 calls for
+1,500 folders, and about twice that if CLM doesn't return a folder's subfolders complete. CLM's
 [documented limits](https://developers.docusign.com/docs/clm-api/clm101/rules-and-limits) are
 6,250 calls per 15-minute interval and an hourly cap, both per account, so the other CLM
 resource types and other CLM integrations on the account draw from the same budget.

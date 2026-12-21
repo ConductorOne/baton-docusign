@@ -120,7 +120,7 @@ func seed(s *Server) {
 	s.addFolder("folder-templates", "Templates", rootFolderID)
 
 	contractsFolder := s.addFolder("folder-contracts", "Contracts", rootFolderID)
-	contractsFolder.Security = client.ClmFolderSecurity{
+	contractsFolder.Security = &client.ClmFolderSecurity{
 		Groups: []client.ClmGroupSecurityEntry{
 			// Known tier granted to a group — tests slug-from-AccessType and
 			// group-Href routing (should carry GrantExpandable at the connector
@@ -173,7 +173,7 @@ func seed(s *Server) {
 // addFolder registers a folder under parentID ("" for the root or another top-level folder)
 // and returns it.
 func (s *Server) addFolder(id, name, parentID string) *client.ClmFolder {
-	folder := &client.ClmFolder{Name: name, Path: "/", Href: s.FolderHref(id)}
+	folder := &client.ClmFolder{Name: name, Path: "/", Href: s.FolderHref(id), Security: &client.ClmFolderSecurity{}}
 	if parentID != "" {
 		parent := s.folders[parentID]
 		folder.Path = path.Join(parent.Path, name)

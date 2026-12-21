@@ -13,7 +13,6 @@ import (
 	"github.com/conductorone/baton-sdk/pkg/types/grant"
 	rs "github.com/conductorone/baton-sdk/pkg/types/resource"
 	"github.com/conductorone/baton-sdk/pkg/types/sessions"
-	"github.com/conductorone/baton-sdk/pkg/uhttp"
 	"github.com/grpc-ecosystem/go-grpc-middleware/logging/zap/ctxzap"
 	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
@@ -134,16 +133,25 @@ func (f *clmFolderBuilder) List(ctx context.Context, parentResourceID *v2.Resour
 		var parentFolder *client.ClmFolder
 		parentFolder, subfoldersComplete, annos, err = f.client.GetFolderWithSubfolders(ctx, parentResourceID.Resource)
 		if err != nil {
-			err = f.recheckFolderNotFound(ctx, parentResourceID.Resource, err)
 			return nil, nil, fmt.Errorf("baton-docusign: listing CLM folders: %w", err)
 		}
-		// Grants reads this instead of reading the folder again, so it is stored even when empty.
-		err = session.SetManyJSON(ctx, attr.Session, map[string]client.ClmFolderSecurity{parentResourceID.Resource: parentFolder.Security}, sessions.WithPrefix(clmFolderSecuritySessionPrefix))
-		if err != nil {
-			return nil, nil, fmt.Errorf("baton-docusign: storing security for CLM folder %s in the session store: %w", parentResourceID.Resource, err)
+		// Stored when the read returned it, so Grants doesn't read the folder again; otherwise Grants reads it.
+		if parentFolder.Security != nil {
+			err = session.SetManyJSON(ctx, attr.Session, map[string]client.ClmFolderSecurity{parentResourceID.Resource: *parentFolder.Security}, sessions.WithPrefix(clmFolderSecuritySessionPrefix))
+			if err != nil {
+				return nil, nil, fmt.Errorf("baton-docusign: storing security for CLM folder %s in the session store: %w", parentResourceID.Resource, err)
+			}
 		}
 		if subfoldersComplete {
 			folders = parentFolder.Folders.Items
+		} else {
+			ctxzap.Extract(ctx).Debug("baton-docusign: CLM folder read didn't return all its subfolders, listing them",
+				zap.String("folder_id", parentResourceID.Resource),
+				zap.Bool("items_present", parentFolder.Folders.Items != nil),
+				zap.Int("items", len(parentFolder.Folders.Items)),
+				zap.Int("total", parentFolder.Folders.Total),
+				zap.Bool("has_next", parentFolder.Folders.Next != ""),
+			)
 		}
 	}
 	if !subfoldersComplete {
@@ -208,13 +216,13 @@ func (f *clmFolderBuilder) Grants(ctx context.Context, folderResource *v2.Resour
 	security, found := storedSecurity[folderID]
 	var annos annotations.Annotations
 	if !found {
-		// Nothing is stored when the folder's List failed with NotFound or the release changed mid-sync.
+		// Nothing is stored when List's read returned no security or the release changed mid-sync.
+		ctxzap.Extract(ctx).Debug("baton-docusign: CLM folder security not stored by List, reading it", zap.String("folder_id", folderID))
 		folder, getAnnos, err := f.client.GetFolder(ctx, folderID, "Security")
 		if err != nil {
-			err = f.recheckFolderNotFound(ctx, folderID, err)
 			return nil, nil, fmt.Errorf("baton-docusign: getting security for CLM folder %s: %w", folderID, err)
 		}
-		security, annos = folder.Security, getAnnos
+		security, annos = clmFolderSecurityOrEmpty(folder), getAnnos
 	}
 
 	var grants []*v2.Grant
@@ -288,23 +296,6 @@ func (f *clmFolderBuilder) Grants(ctx context.Context, folderResource *v2.Resour
 	return grants, &rs.SyncOpResults{Annotations: annos}, nil
 }
 
-// recheckFolderNotFound reads the folder plainly after a 404 on its subfolders or security, since CLM answers 404 for a
-// missing folder and for one the caller can't see; a readable folder fails the sync, a gone one stays NotFound and is skipped.
-func (f *clmFolderBuilder) recheckFolderNotFound(ctx context.Context, folderID string, err error) error {
-	if status.Code(err) != codes.NotFound {
-		return err
-	}
-	_, _, plainErr := f.client.GetFolderFresh(ctx, folderID)
-	switch {
-	case plainErr == nil:
-		return uhttp.WrapErrors(codes.PermissionDenied, "CLM folder is readable but its security returned not found", err)
-	case status.Code(plainErr) != codes.NotFound:
-		return fmt.Errorf("reading the folder returned not found and re-reading it failed: %w", plainErr)
-	default:
-		return err
-	}
-}
-
 // logSkippedFolderSecurityEntry Debug-logs an unmapped folder-security AccessType.
 // Benign values (NoAccess / Inherit) return without logging; Custom logs as an
 // unrepresentable active grant. kind is "group"|"role"|"user".
@@ -332,8 +323,7 @@ func logSkippedFolderSecurityEntry(ctx context.Context, kind, accessType string,
 // only the one entry belonging to this principal (in whichever of Groups/Roles/Users
 // it belongs to), and sends the complete state back — see clmFolderSecurityToWrite and
 // PatchFolderSecurity's doc for why sending only the changed entry isn't safe. Uses
-// GetFolderFresh, not GetFolder, since this must see the result of any write that just
-// happened.
+// GetFolderFresh since this must see the result of any write that just happened.
 func (f *clmFolderBuilder) Grant(ctx context.Context, principal *v2.Resource, ent *v2.Entitlement) ([]*v2.Grant, annotations.Annotations, error) {
 	accessType, ok := clmAccessTypeForSlug(ent.Slug)
 	if !ok {
@@ -361,7 +351,7 @@ func (f *clmFolderBuilder) Grant(ctx context.Context, principal *v2.Resource, en
 	if err != nil {
 		return nil, getAnnos, fmt.Errorf("baton-docusign: getting security for CLM folder %s: %w", folderID, err)
 	}
-	write := clmFolderSecurityToWrite(folder.Security)
+	write := clmFolderSecurityToWrite(clmFolderSecurityOrEmpty(folder))
 
 	switch principal.Id.ResourceType {
 	case clmGroupResourceType.Id:
@@ -425,6 +415,14 @@ func (f *clmFolderBuilder) Grant(ctx context.Context, principal *v2.Resource, en
 	}
 
 	return nil, patchAnnos, nil
+}
+
+// clmFolderSecurityOrEmpty returns the folder's security, or no entries when the response didn't include it.
+func clmFolderSecurityOrEmpty(folder *client.ClmFolder) client.ClmFolderSecurity {
+	if folder.Security == nil {
+		return client.ClmFolderSecurity{}
+	}
+	return *folder.Security
 }
 
 // clmFolderSecurityToWrite converts a folder's read-side security (see ClmFolderSecurity)
@@ -501,7 +499,7 @@ func (f *clmFolderBuilder) Revoke(ctx context.Context, grantObj *v2.Grant) (anno
 	if err != nil {
 		return getAnnos, fmt.Errorf("baton-docusign: getting security for CLM folder %s: %w", folderID, err)
 	}
-	write := clmFolderSecurityToWrite(folder.Security)
+	write := clmFolderSecurityToWrite(clmFolderSecurityOrEmpty(folder))
 
 	switch principal.Id.ResourceType {
 	case clmGroupResourceType.Id:

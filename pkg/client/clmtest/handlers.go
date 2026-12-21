@@ -38,14 +38,10 @@ func (s *Server) handleGetFolder(w http.ResponseWriter, r *http.Request) {
 		writeNotFound(w)
 		return
 	}
-	if !expandsSecurity && !expandsFolders && s.plainReadFailsFolderIDs[id] {
-		writeClmError(w, http.StatusInternalServerError, 0, "forced plain folder read failure")
-		return
-	}
 
 	out := *f
-	if !expandsSecurity {
-		out.Security = client.ClmFolderSecurity{}
+	if !expandsSecurity || s.securityOmittedFolderIDs[id] {
+		out.Security = nil
 	}
 	if expandsFolders {
 		childIDs := s.folderChildren[id]
@@ -72,7 +68,7 @@ func (s *Server) childFolderItems(childIDs []string) []*client.ClmFolder {
 	items := make([]*client.ClmFolder, 0, len(childIDs))
 	for _, childID := range childIDs {
 		child := *s.folders[childID]
-		child.Security = client.ClmFolderSecurity{}
+		child.Security = nil
 		items = append(items, &child)
 	}
 	return items
@@ -98,7 +94,7 @@ func (s *Server) handleGetSystemFolder(w http.ResponseWriter, r *http.Request) {
 	}
 
 	out := *systemFolder
-	out.Security = client.ClmFolderSecurity{}
+	out.Security = nil
 	if !slices.Contains(strings.Split(r.URL.Query().Get("expand"), ","), "ParentFolder") {
 		out.ParentFolder = nil
 	}
@@ -182,7 +178,7 @@ func (s *Server) handleCreateChangeSecurityTask(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	f.Security = client.ClmFolderSecurity{
+	f.Security = &client.ClmFolderSecurity{
 		Groups: body.Folder.Security.Groups,
 		Roles:  body.Folder.Security.Roles,
 		Users:  body.Folder.Security.Users,

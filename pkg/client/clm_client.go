@@ -15,8 +15,8 @@
 //   - GET  /v2/{accountId}/folders/{id}/folders - List a folder's child folders (ListChildFolders).
 //   - GET  /v2/{accountId}/folders/{id}?expand=Security - Get a folder with its explicit security entries.
 //     Security is three separate collections by principal type (Groups/Roles/Users) - see
-//     ClmFolderSecurity's doc in clm_models.go. With expand=Folders,Security it also returns the
-//     first page of the folder's subfolders (GetFolderWithSubfolders).
+//     ClmFolderSecurity's doc in clm_models.go (GetFolder, GetFolderFresh). With expand=Folders,Security it also
+//     returns the first page of the folder's subfolders (GetFolderWithSubfolders).
 //   - POST /v2/{accountId}/changesecuritytasks - Update folder security (grant: set an AccessType on
 //     the relevant Groups/Roles/Users entry; revoke: set that entry's AccessType to "NoAccess") — see
 //     PatchFolderSecurity's doc. Not the generic Folders PATCH, which accepts a Security field but
@@ -377,25 +377,27 @@ const clmMaxTaskPolls = 30
 var ClmChangeSecurityTaskPollInterval = 2 * time.Second
 
 // GetFolder fetches a single folder, optionally expanding Security to get its explicit
-// (non-inherited) folder security entries. The response may be served from the shared
-// HTTP GET cache. A 404 is returned as NotFound: CLM answers 404 both for a missing folder
-// and for one the caller can't see. Endpoint: GET /v2/{accountId}/folders/{id}. Doc URL:
+// (non-inherited) folder security entries, without the HTTP cache. A 404 fails the sync,
+// because CLM answers 404 both for a missing object and for one the caller can't see. Doc URL:
 // https://developers.docusign.com/docs/clm-api/reference/objects/folders/get
 func (c *Client) GetFolder(ctx context.Context, folderID string, expand ...string) (*ClmFolder, annotations.Annotations, error) {
-	return c.getFolder(ctx, folderID, false, expand...)
+	folder, anno, err := c.getFolder(ctx, folderID, expand...)
+	if err != nil {
+		return nil, anno, clmNotFoundAsPermissionDenied(err, "CLM folder returned not found")
+	}
+	return folder, anno, nil
 }
 
-// GetFolderFresh is identical to GetFolder but bypasses the shared HTTP GET cache. Use
-// this for the read-before-write check in Grant/Revoke: PatchFolderSecurity doesn't
-// invalidate the cache entry a prior GetFolder call may have left behind, so a cached
-// read there would see security entries as they stood before the most recent write
-// rather than the current state.
+// GetFolderFresh is the folder read Grant/Revoke use before a security write. Like GetFolder it
+// bypasses the HTTP cache, but it returns a 404 as NotFound: CLM answers 404 both for a missing
+// folder and for one the caller can't see. Doc URL:
+// https://developers.docusign.com/docs/clm-api/reference/objects/folders/get
 func (c *Client) GetFolderFresh(ctx context.Context, folderID string, expand ...string) (*ClmFolder, annotations.Annotations, error) {
-	return c.getFolder(ctx, folderID, true, expand...)
+	return c.getFolder(ctx, folderID, expand...)
 }
 
-// getFolder reads GET /v2/{accountId}/folders/{id}, with the expand values as one comma-separated list.
-func (c *Client) getFolder(ctx context.Context, folderID string, noCache bool, expand ...string) (*ClmFolder, annotations.Annotations, error) {
+// getFolder reads GET /v2/{accountId}/folders/{id} without the HTTP cache, with the expand values as one comma-separated list.
+func (c *Client) getFolder(ctx context.Context, folderID string, expand ...string) (*ClmFolder, annotations.Annotations, error) {
 	if err := c.ensureClmReady(ctx); err != nil {
 		return nil, nil, err
 	}
@@ -409,13 +411,8 @@ func (c *Client) getFolder(ctx context.Context, folderID string, noCache bool, e
 		ApplyQueryParam(folderURL, "expand", strings.Join(expand, ","))
 	}
 
-	var extraOpts []uhttp.RequestOption
-	if noCache {
-		extraOpts = append(extraOpts, uhttp.WithNoCache())
-	}
-
 	var folder ClmFolder
-	anno, err := c.doClmRequest(ctx, http.MethodGet, folderURL, nil, &folder, extraOpts...)
+	anno, err := c.doClmRequest(ctx, http.MethodGet, folderURL, nil, &folder, uhttp.WithNoCache())
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to get CLM folder %s: %w", folderID, err)
 	}
@@ -425,15 +422,17 @@ func (c *Client) getFolder(ctx context.Context, folderID string, noCache bool, e
 
 // GetFolderWithSubfolders fetches a folder with its explicit security and the first page of its
 // subfolders in one call. Bypasses the shared HTTP GET cache, so a sync within the hour sees new
-// subfolders. A 404 is returned as NotFound, like GetFolder. Doc URL:
-// https://developers.docusign.com/docs/clm-api/reference/objects/folders/get
+// subfolders. Doc URL: https://developers.docusign.com/docs/clm-api/reference/objects/folders/get
+//
+// A 404 fails the sync, because CLM answers 404 both for a missing object and for one the
+// caller can't see.
 //
 // The bool is true only when the embedded page proves it holds every subfolder; otherwise
 // list them with ListChildFolders from the first page.
 func (c *Client) GetFolderWithSubfolders(ctx context.Context, folderID string) (*ClmFolder, bool, annotations.Annotations, error) {
-	folder, anno, err := c.getFolder(ctx, folderID, true, "Folders", "Security")
+	folder, anno, err := c.getFolder(ctx, folderID, "Folders", "Security")
 	if err != nil {
-		return nil, false, anno, err
+		return nil, false, anno, clmNotFoundAsPermissionDenied(err, "CLM folder with its subfolders returned not found")
 	}
 
 	subfoldersComplete := folder.Folders.Items != nil && folder.Folders.Next == "" && folder.Folders.Total == len(folder.Folders.Items)
@@ -451,7 +450,6 @@ func (c *Client) systemFolderURL(ctx context.Context, systemFolderType string) (
 		return nil, err
 	}
 	ApplyQueryParam(folderURL, "systemFolder", systemFolderType)
-	ApplyQueryParam(folderURL, "expand", "ParentFolder")
 	return folderURL, nil
 }
 
@@ -493,6 +491,7 @@ func (c *Client) FindSystemFolder(ctx context.Context, systemFolderType string) 
 	if err != nil {
 		return nil, nil, err
 	}
+	ApplyQueryParam(folderURL, "expand", "ParentFolder")
 
 	var folder ClmFolder
 	anno, err := c.doClmRequest(ctx, http.MethodGet, folderURL, nil, &folder)

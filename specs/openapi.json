@@ -1215,7 +1215,7 @@
           "CLM Folders"
         ],
         "summary": "Get a system folder",
-        "description": "Client.GetRootFolder and Client.FindSystemFolder. GetRootFolder sends systemFolder=root, the entry point for walking the folder tree, and fails the sync on a 404. FindSystemFolder sends home, other sources or salesforce and treats only a 404 with ErrorCode 108 (Invalid System Folder) as an account without that system folder; any other error fails the sync, as CLM answers 404 both for a missing object and for one the caller can't see. The client always sends expand=ParentFolder; the connector emits each system folder with that ParentFolder as its parent, the same parent the walk gives it.",
+        "description": "Client.GetRootFolder and Client.FindSystemFolder. GetRootFolder sends systemFolder=root, the entry point for walking the folder tree, and fails the sync on a 404. FindSystemFolder sends home, other sources or salesforce and treats only a 404 with ErrorCode 108 (Invalid System Folder) as an account without that system folder; any other error fails the sync, as CLM answers 404 both for a missing object and for one the caller can't see. FindSystemFolder sends expand=ParentFolder (GetRootFolder doesn't, since the root has no parent); the connector emits each system folder with that ParentFolder as its parent, the same parent the walk gives it.",
         "parameters": [
           {
             "$ref": "#/components/parameters/ClmAccountId"
@@ -1239,7 +1239,7 @@
             "name": "expand",
             "in": "query",
             "required": false,
-            "description": "Related data to include. Every connector call sends ParentFolder.",
+            "description": "Related data to include. FindSystemFolder sends ParentFolder; GetRootFolder sends nothing.",
             "style": "form",
             "explode": true,
             "schema": {
@@ -1309,7 +1309,7 @@
           "CLM Folders"
         ],
         "summary": "Get a folder with its subfolders and explicit security",
-        "description": "Client.GetFolder, Client.GetFolderFresh and Client.GetFolderWithSubfolders. expand is one comma-separated list. List calls GetFolderWithSubfolders with expand=Folders,Security (no HTTP GET cache) once per folder: it returns the folder's explicit, non-inherited security, which List stores for Grants, and the first page of its subfolders. CLM doesn't document that collection's Limit, Total or Next, so List emits the page only when it proves it is complete (Items present, no Next, Total equal to the item count); otherwise it lists the subfolders with the child folders endpoint from the first page. GetFolder and GetFolderFresh return a 404 as NotFound, as does GetFolderWithSubfolders, since CLM answers 404 both for a missing folder and for one the caller can't see. When List's read answers 404 the connector reads the folder again without expand (GetFolderFresh): a second 404 leaves NotFound, which the SDK skips with a warning, so the folder's subfolders are skipped; a successful re-read fails the sync with PermissionDenied; any other re-read error is returned. Grants calls GetFolder with expand=Security only when the session store has no security for the folder (its List failed with NotFound, or a release change mid-sync), and handles a 404 the same way, skipping the folder's grants. GetFolderFresh (no HTTP GET cache) sends expand=Security before every security write.",
+        "description": "Client.GetFolder, Client.GetFolderFresh and Client.GetFolderWithSubfolders. expand is one comma-separated list. List calls GetFolderWithSubfolders with expand=Folders,Security (no HTTP GET cache) once per folder: it returns the folder's explicit, non-inherited security, which List stores for Grants when the response includes it, and the first page of its subfolders as a CLM API collection (Items, Total, Next and the other collection properties; default limit 20). List emits that page only when it is complete (Items present, no Next, Total equal to the item count); otherwise it lists the subfolders with the child folders endpoint from the first page. A 404 on GetFolderWithSubfolders fails the sync with PermissionDenied, since CLM answers 404 both for a missing folder and for one the caller can't see. Grants reads a folder with GetFolder (expand=Security, no HTTP GET cache) only when List stored no security for it (the walk's read came back without it, or a release change mid-sync), and a 404 there fails the sync with PermissionDenied. A response without Security counts as no explicit entries. GetFolderFresh with expand=Security is also read before every security write.",
         "parameters": [
           {
             "$ref": "#/components/parameters/ClmAccountId"

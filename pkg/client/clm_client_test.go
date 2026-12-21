@@ -231,28 +231,32 @@ func TestFindSystemFolder_ReturnsParentFolder(t *testing.T) {
 	}
 }
 
-// GetFolder and GetFolderFresh return a 404 as NotFound.
-func TestGetFolder_NotFoundIsReturned(t *testing.T) {
+// GetFolder serves sync, so its 404 fails the sync.
+func TestGetFolder_NotFoundIsPermissionDenied(t *testing.T) {
 	_, clmClient := clmtest.NewServer(t)
-	ctx := context.Background()
 
-	_, _, err := clmClient.GetFolder(ctx, "folder-does-not-exist", "Security")
-	if status.Code(err) != codes.NotFound {
-		t.Fatalf("expected GetFolder to return NotFound, got %v", err)
+	_, _, err := clmClient.GetFolder(context.Background(), "folder-does-not-exist", "Security")
+	if status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("expected GetFolder to return PermissionDenied, got %v", err)
 	}
+}
 
-	_, _, err = clmClient.GetFolderFresh(ctx, "folder-does-not-exist", "Security")
+// GetFolderFresh returns a 404 as NotFound.
+func TestGetFolderFresh_NotFoundIsReturned(t *testing.T) {
+	_, clmClient := clmtest.NewServer(t)
+
+	_, _, err := clmClient.GetFolderFresh(context.Background(), "folder-does-not-exist", "Security")
 	if status.Code(err) != codes.NotFound {
 		t.Fatalf("expected GetFolderFresh to return NotFound, got %v", err)
 	}
 }
 
-func TestGetFolderWithSubfolders_NotFoundIsReturned(t *testing.T) {
+func TestGetFolderWithSubfolders_NotFoundIsPermissionDenied(t *testing.T) {
 	_, clmClient := clmtest.NewServer(t)
 
 	_, _, _, err := clmClient.GetFolderWithSubfolders(context.Background(), "folder-does-not-exist")
-	if status.Code(err) != codes.NotFound {
-		t.Fatalf("expected GetFolderWithSubfolders to return NotFound, got %v", err)
+	if status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("expected GetFolderWithSubfolders to return PermissionDenied, got %v", err)
 	}
 }
 
@@ -286,7 +290,7 @@ func TestGetFolderWithSubfolders_ReturnsSecurityAndSubfolders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetFolderWithSubfolders(folder-contracts): %v", err)
 	}
-	if len(contracts.Security.Groups) != 2 || len(contracts.Security.Roles) != 6 || len(contracts.Security.Users) != 1 {
+	if contracts.Security == nil || len(contracts.Security.Groups) != 2 || len(contracts.Security.Roles) != 6 || len(contracts.Security.Users) != 1 {
 		t.Errorf("expected the seeded security of folder-contracts, got %+v", contracts.Security)
 	}
 
@@ -337,24 +341,27 @@ func TestGetFolderWithSubfolders_SubfoldersComplete(t *testing.T) {
 	}
 }
 
-func TestGetFolder_ExpandSecurity(t *testing.T) {
+func TestGetFolderFresh_ExpandSecurity(t *testing.T) {
 	_, c := clmtest.NewServer(t)
 	ctx := context.Background()
 
-	t.Run("without expand, Security is absent", func(t *testing.T) {
-		folder, _, err := c.GetFolder(ctx, "folder-contracts")
+	t.Run("without expand, Security is nil", func(t *testing.T) {
+		folder, _, err := c.GetFolderFresh(ctx, "folder-contracts")
 		if err != nil {
-			t.Fatalf("GetFolder: %v", err)
+			t.Fatalf("GetFolderFresh: %v", err)
 		}
-		if len(folder.Security.Groups) != 0 || len(folder.Security.Roles) != 0 || len(folder.Security.Users) != 0 {
-			t.Errorf("expected no Security without ?expand=Security, got %+v", folder.Security)
+		if folder.Security != nil {
+			t.Errorf("expected nil Security without ?expand=Security, got %+v", folder.Security)
 		}
 	})
 
 	t.Run("with expand=Security, entries are populated across all 3 principal types", func(t *testing.T) {
-		folder, _, err := c.GetFolder(ctx, "folder-contracts", "Security")
+		folder, _, err := c.GetFolderFresh(ctx, "folder-contracts", "Security")
 		if err != nil {
-			t.Fatalf("GetFolder: %v", err)
+			t.Fatalf("GetFolderFresh: %v", err)
+		}
+		if folder.Security == nil {
+			t.Fatal("expected Security with ?expand=Security, got nil")
 		}
 		if len(folder.Security.Groups) != 2 {
 			t.Fatalf("expected 2 seeded group security entries, got %d: %+v", len(folder.Security.Groups), folder.Security.Groups)
@@ -368,7 +375,7 @@ func TestGetFolder_ExpandSecurity(t *testing.T) {
 	})
 
 	t.Run("unknown folder returns an error", func(t *testing.T) {
-		if _, _, err := c.GetFolder(ctx, "folder-does-not-exist"); err == nil {
+		if _, _, err := c.GetFolderFresh(ctx, "folder-does-not-exist"); err == nil {
 			t.Error("expected an error for an unknown folder ID, got nil")
 		}
 	})
