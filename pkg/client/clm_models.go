@@ -124,9 +124,9 @@ type ClmFolder struct {
 	UpdatedDate                        string        `json:"UpdatedDate"`
 	ParentFolder                       *ClmFolderRef `json:"ParentFolder,omitempty"`
 	PropagateAttributeGroupsToChildren bool          `json:"PropagateAttributeGroupsToChildren,omitempty"`
-	// Security is only populated when the request used ?expand=Security, and only
-	// reflects explicit assignments — not permissions inherited from a parent folder.
-	Security ClmFolderSecurity `json:"Security,omitempty"`
+	// Security is nil when the response didn't include it; it only reflects explicit assignments,
+	// not permissions inherited from a parent folder.
+	Security *ClmFolderSecurity `json:"Security,omitempty"`
 	// Folders is only populated when the request used ?expand=Folders, and holds the first page of the folder's subfolders.
 	Folders ClmFolderPage `json:"Folders,omitempty"`
 }
@@ -155,7 +155,7 @@ type ClmChangeSecurityTaskResponse struct {
 }
 
 // ClmFolderSecurity is a folder's explicit (non-inherited) security assignments, as
-// GetFolder?expand=Security returns them live: three flat arrays by principal type, with
+// GetFolder or GetFolderFresh with expand=Security returns them live: three flat arrays by principal type, with
 // no pagination envelope, unlike other CLM lists.
 type ClmFolderSecurity struct {
 	Groups []ClmGroupSecurityEntry `json:"Groups,omitempty"`

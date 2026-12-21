@@ -437,36 +437,21 @@ func TestClmFolderBuilder_List_ReturnsSessionStoreError(t *testing.T) {
 	}
 }
 
-// A 404 on List's first page is re-checked with a plain read: a gone folder stays NotFound (the SDK skips its subtree), a readable one fails the sync.
-func TestClmFolderBuilder_List_FirstPageNotFoundIsRechecked(t *testing.T) {
+// A 404 on List's first page fails the sync, since CLM answers 404 both for a missing folder and for one the caller can't see.
+func TestClmFolderBuilder_List_FirstPageNotFoundFailsSync(t *testing.T) {
 	tests := []struct {
-		name        string
-		folderID    string
-		setup       func(srv *clmtest.Server)
-		wantCode    codes.Code
-		wantMessage string
+		name     string
+		folderID string
+		setup    func(srv *clmtest.Server)
 	}{
 		{
-			name:     "double 404 stays NotFound",
+			name:     "missing folder",
 			folderID: "folder-gone",
-			wantCode: codes.NotFound,
 		},
 		{
-			name:        "404 with a readable folder fails the sync",
-			folderID:    "folder-contracts",
-			setup:       func(srv *clmtest.Server) { srv.SetFolderExpandedReadNotFound("folder-contracts") },
-			wantCode:    codes.PermissionDenied,
-			wantMessage: "readable but its security returned not found",
-		},
-		{
-			name:     "re-read error is returned",
+			name:     "folder the caller can't see",
 			folderID: "folder-contracts",
-			setup: func(srv *clmtest.Server) {
-				srv.SetFolderExpandedReadNotFound("folder-contracts")
-				srv.SetFolderPlainReadFails("folder-contracts")
-			},
-			wantCode:    codes.Unavailable,
-			wantMessage: "re-reading it failed",
+			setup:    func(srv *clmtest.Server) { srv.SetFolderExpandedReadNotFound("folder-contracts") },
 		},
 	}
 	for _, testCase := range tests {
@@ -479,14 +464,11 @@ func TestClmFolderBuilder_List_FirstPageNotFoundIsRechecked(t *testing.T) {
 
 			parentID := &v2.ResourceId{ResourceType: clmFolderResourceType.Id, Resource: testCase.folderID}
 			_, _, err := newClmFolderBuilder(clmClient, true).List(context.Background(), parentID, rs.SyncOpAttrs{Session: store})
-			if status.Code(err) != testCase.wantCode {
-				t.Fatalf("expected code %s, got %s (err: %v)", testCase.wantCode, status.Code(err), err)
+			if status.Code(err) != codes.PermissionDenied {
+				t.Fatalf("expected PermissionDenied, got %s (err: %v)", status.Code(err), err)
 			}
-			if !strings.Contains(err.Error(), testCase.wantMessage) {
-				t.Errorf("expected the error to contain %q, got %v", testCase.wantMessage, err)
-			}
-			if queries := srv.FolderReadQueries(); len(queries) != 2 || queries[1] != "" {
-				t.Errorf("expected an expanded read followed by a plain re-read, got %v", queries)
+			if queries := srv.FolderReadQueries(); len(queries) != 1 || queries[0] == "" {
+				t.Errorf("expected one expanded folder read, got %v", queries)
 			}
 			if requests := srv.ChildFolderRequestCount(); requests != 0 {
 				t.Errorf("expected no child folders call, got %d", requests)
@@ -498,36 +480,21 @@ func TestClmFolderBuilder_List_FirstPageNotFoundIsRechecked(t *testing.T) {
 	}
 }
 
-// A 404 reading a folder's security in Grants is re-checked with a plain read: a gone folder stays NotFound (the SDK skips it), a readable one fails the sync.
-func TestClmFolderBuilder_Grants_SecurityNotFoundIsRechecked(t *testing.T) {
+// A 404 reading a folder's security in Grants fails the sync, since CLM answers 404 both for a missing folder and for one the caller can't see.
+func TestClmFolderBuilder_Grants_SecurityNotFoundFailsSync(t *testing.T) {
 	tests := []struct {
-		name        string
-		folderID    string
-		setup       func(srv *clmtest.Server)
-		wantCode    codes.Code
-		wantMessage string
+		name     string
+		folderID string
+		setup    func(srv *clmtest.Server)
 	}{
 		{
-			name:     "double 404 stays NotFound",
+			name:     "missing folder",
 			folderID: "folder-gone",
-			wantCode: codes.NotFound,
 		},
 		{
-			name:        "security 404 with a readable folder fails the sync",
-			folderID:    "folder-contracts",
-			setup:       func(srv *clmtest.Server) { srv.SetFolderExpandedReadNotFound("folder-contracts") },
-			wantCode:    codes.PermissionDenied,
-			wantMessage: "readable but its security returned not found",
-		},
-		{
-			name:     "re-read error is returned",
+			name:     "folder the caller can't see",
 			folderID: "folder-contracts",
-			setup: func(srv *clmtest.Server) {
-				srv.SetFolderExpandedReadNotFound("folder-contracts")
-				srv.SetFolderPlainReadFails("folder-contracts")
-			},
-			wantCode:    codes.Unavailable,
-			wantMessage: "re-reading it failed",
+			setup:    func(srv *clmtest.Server) { srv.SetFolderExpandedReadNotFound("folder-contracts") },
 		},
 	}
 	for _, testCase := range tests {
@@ -541,31 +508,17 @@ func TestClmFolderBuilder_Grants_SecurityNotFoundIsRechecked(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewResource: %v", err)
 			}
-			_, _, err = newClmFolderBuilder(clmClient, true).Grants(context.Background(), folderResource, rs.SyncOpAttrs{Session: newFakeSessionStore()})
-			if status.Code(err) != testCase.wantCode {
-				t.Fatalf("expected code %s, got %s (err: %v)", testCase.wantCode, status.Code(err), err)
+			grants, _, err := newClmFolderBuilder(clmClient, true).Grants(context.Background(), folderResource, rs.SyncOpAttrs{Session: newFakeSessionStore()})
+			if status.Code(err) != codes.PermissionDenied {
+				t.Fatalf("expected PermissionDenied, got %s (err: %v)", status.Code(err), err)
 			}
-			if !strings.Contains(err.Error(), testCase.wantMessage) {
-				t.Errorf("expected the error to contain %q, got %v", testCase.wantMessage, err)
+			if len(grants) != 0 {
+				t.Errorf("expected no grants, got %d", len(grants))
 			}
-			if queries := srv.FolderReadQueries(); len(queries) < 2 || queries[len(queries)-1] != "" {
-				t.Errorf("expected a security read followed by a plain re-read, got %v", queries)
+			if queries := srv.FolderReadQueries(); len(queries) != 1 || queries[0] == "" {
+				t.Errorf("expected one security read, got %v", queries)
 			}
 		})
-	}
-}
-
-// Only a 404 triggers the re-read.
-func TestClmFolderBuilder_RecheckFolderNotFound_KeepsOtherErrors(t *testing.T) {
-	srv, clmClient := clmtest.NewServer(t)
-	rateLimited := status.Error(codes.ResourceExhausted, "rate limited")
-
-	err := newClmFolderBuilder(clmClient, true).recheckFolderNotFound(context.Background(), "folder-contracts", rateLimited)
-	if !errors.Is(err, rateLimited) {
-		t.Fatalf("expected the original error, got %v", err)
-	}
-	if queries := srv.FolderReadQueries(); len(queries) != 0 {
-		t.Errorf("expected no folder re-read, got %v", queries)
 	}
 }
 
@@ -854,7 +807,7 @@ func TestClmFolderBuilder_Grants_UsesStoredSecurityWithoutFolderRead(t *testing.
 	}
 }
 
-// A folder whose List failed with NotFound, or a release change mid-sync, leaves no stored security.
+// A folder whose List read returned no security, or a release change mid-sync, leaves no stored security.
 func TestClmFolderBuilder_Grants_ReadsSecurityWhenNotStored(t *testing.T) {
 	srv, c := clmtest.NewServer(t)
 
@@ -871,6 +824,58 @@ func TestClmFolderBuilder_Grants_ReadsSecurityWhenNotStored(t *testing.T) {
 	}
 	if queries := srv.FolderReadQueries(); !reflect.DeepEqual(queries, []string{"expand=Security"}) {
 		t.Errorf("expected one folder read expanding Security, got %v", queries)
+	}
+}
+
+// A folder read without Security stores nothing, so Grants reads the security fresh and emits the folder's grants.
+func TestClmFolderBuilder_List_SecurityOmittedIsReadByGrants(t *testing.T) {
+	srv, c := clmtest.NewServer(t)
+	store := storeWithSyncedClmRoles(t, c)
+	folderBuilder := newClmFolderBuilder(c, true)
+	ctx := context.Background()
+
+	srv.SetFolderSecurityOmitted("folder-contracts", true)
+	contractsID := &v2.ResourceId{ResourceType: clmFolderResourceType.Id, Resource: "folder-contracts"}
+	if _, _, err := folderBuilder.List(ctx, contractsID, rs.SyncOpAttrs{Session: store}); err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if stored := store.keysWithPrefix(clmFolderSecuritySessionPrefix); len(stored) != 0 {
+		t.Fatalf("expected no stored security for a read without Security, got %v", stored)
+	}
+	srv.SetFolderSecurityOmitted("folder-contracts", false)
+	readsAfterList := len(srv.FolderReadQueries())
+
+	folderResource, err := rs.NewResource("Contracts", clmFolderResourceType, "folder-contracts")
+	if err != nil {
+		t.Fatalf("NewResource: %v", err)
+	}
+	grants, _, err := folderBuilder.Grants(ctx, folderResource, rs.SyncOpAttrs{Session: store})
+	if err != nil {
+		t.Fatalf("Grants: %v", err)
+	}
+	if len(grants) != 7 {
+		t.Errorf("expected the 7 grants of folder-contracts, got %d", len(grants))
+	}
+	if queries := srv.FolderReadQueries()[readsAfterList:]; !reflect.DeepEqual(queries, []string{"expand=Security"}) {
+		t.Errorf("expected one folder read expanding Security, got %v", queries)
+	}
+}
+
+// A Grants read that comes back without Security means no explicit entries: no grants and no error.
+func TestClmFolderBuilder_Grants_EmitsNothingWhenSecurityIsOmitted(t *testing.T) {
+	srv, c := clmtest.NewServer(t)
+	srv.SetFolderSecurityOmitted("folder-contracts", true)
+
+	folderResource, err := rs.NewResource("Contracts", clmFolderResourceType, "folder-contracts")
+	if err != nil {
+		t.Fatalf("NewResource: %v", err)
+	}
+	grants, _, err := newClmFolderBuilder(c, true).Grants(context.Background(), folderResource, rs.SyncOpAttrs{Session: newFakeSessionStore()})
+	if err != nil {
+		t.Fatalf("Grants: %v", err)
+	}
+	if len(grants) != 0 {
+		t.Errorf("expected no grants for a read without Security, got %d: %+v", len(grants), grants)
 	}
 }
 
@@ -943,7 +948,7 @@ func TestClmFolderBuilder_Grants_LogsOnlyForGenuinelyUnrecognizedAccessType(t *t
 
 	// Scoped to the access_type field so this only counts the three skip-log lines
 	// Grants() emits, not any unrelated log traffic from the HTTP/cache layer
-	// underneath GetFolder.
+	// underneath GetFolderFresh.
 	entries := logs.FilterFieldKey("access_type").All()
 	if len(entries) != 3 {
 		t.Fatalf("expected exactly 3 log entries (one per Groups/Roles/Users branch, for the genuinely unrecognized AccessType only), got %d: %+v", len(entries), entries)
@@ -1030,7 +1035,7 @@ func TestClmFolderBuilder_Grants_LogsDistinctlyForCustomAccessType(t *testing.T)
 	}
 
 	// Scoped to access_type-carrying entries only, like the sibling test above, so
-	// unrelated log traffic from the HTTP/cache layer underneath GetFolder can't leak
+	// unrelated log traffic from the HTTP/cache layer underneath GetFolderFresh can't leak
 	// into the count.
 	entries := logs.FilterFieldKey("access_type").All()
 	if len(entries) != 1 {

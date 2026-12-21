@@ -28,7 +28,7 @@
 //	GET   /oauth/userinfo                              — eSignature account discovery (ensureInitialized)
 //	GET   /api/v2/{accountId}/account                   — CLM account discovery (ensureClmInitialized)
 //	GET   /v2/{accountId}/folders/type                  — GetRootFolder, FindSystemFolder
-//	GET   /v2/{accountId}/folders/{id}                  — GetFolder, GetFolderWithSubfolders (?expand=Security,Folders, comma-separated)
+//	GET   /v2/{accountId}/folders/{id}                  — GetFolder, GetFolderFresh, GetFolderWithSubfolders (?expand=Security,Folders, comma-separated)
 //	GET   /v2/{accountId}/folders/{id}/folders           — ListChildFolders (paginated)
 //	POST  /v2/{accountId}/changesecuritytasks           — PatchFolderSecurity (create task; resolves inline)
 //	GET   /v2/{accountId}/changesecuritytasks/{id}      — PatchFolderSecurity (poll a task — see PendingChangeSecurityPolls)
@@ -134,7 +134,7 @@ type Server struct {
 	forcedChildFoldersErrors map[string]forcedClmError // folderID -> forced GET .../folders/{id}/folders error, for tests
 
 	expandedReadNotFoundFolderIDs map[string]bool // folder IDs whose GET .../folders/{id} answers 404 when it expands Security or Folders, for tests
-	plainReadFailsFolderIDs       map[string]bool // folder IDs whose GET .../folders/{id} answers 500 when it expands nothing, for tests
+	securityOmittedFolderIDs      map[string]bool // folder IDs whose GET .../folders/{id} leaves Security out even when it expands it, for tests
 	folderReadQueries             []string        // raw query of every GET .../folders/{id}, for tests
 	childFolderRequests           int             // count of GET .../folders/{id}/folders calls, for tests
 	expandedFoldersOmit           ExpandedFoldersOmit
@@ -196,11 +196,12 @@ func (s *Server) SetFolderExpandedReadNotFound(folderID string) {
 	s.expandedReadNotFoundFolderIDs[folderID] = true
 }
 
-// SetFolderPlainReadFails makes GET .../folders/{id} answer 500 for this folderID when it expands nothing.
-func (s *Server) SetFolderPlainReadFails(folderID string) {
+// SetFolderSecurityOmitted makes GET .../folders/{id} leave Security out for this folderID even
+// when it expands Security, until it is set back to false.
+func (s *Server) SetFolderSecurityOmitted(folderID string, omitted bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.plainReadFailsFolderIDs[folderID] = true
+	s.securityOmittedFolderIDs[folderID] = omitted
 }
 
 // ExpandedFoldersOmit is what the Folders collection of GET .../folders/{id}?expand=Folders
@@ -499,7 +500,7 @@ func newState() *Server {
 		systemFolderIDs:                  make(map[string]string),
 		forcedChildFoldersErrors:         make(map[string]forcedClmError),
 		expandedReadNotFoundFolderIDs:    make(map[string]bool),
-		plainReadFailsFolderIDs:          make(map[string]bool),
+		securityOmittedFolderIDs:         make(map[string]bool),
 		forcedSystemFolderErrors:         make(map[string]forcedClmError),
 		groups:                           make(map[string]*client.ClmGroup),
 		groupMembers:                     make(map[string][]string),
