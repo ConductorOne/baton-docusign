@@ -145,18 +145,8 @@ upfront CLM-readiness check runs once, before any resource type's `List()` and b
 platform filter is applied to anything — a known, reviewed, and deliberately accepted gap,
 not an oversight.
 
-Within `List()` itself (once `Validate()` has passed and a sync is actually running), none
-of the 6 CLM resource types carry their own CLM-availability tolerance logic anymore —
-that responsibility now lives entirely in `Connector.Validate()`'s upfront
-`EnsureClmReady()` gate (see above), which runs once, before any CLM builder's `List()`
-executes. `clm_member`, `clm_role`, `clm_group`, `clm_permission_set`, `clm_folder`, and
-`clm_workflow_queue` all behave identically here: if `Validate()` passed, their `List()`
-bodies just call the API (`clm_role` reads the members list) and propagate whatever error
-comes back, same as any other resource type. An earlier
-version of this connector had each CLM builder run its own per-type tolerance check
-instead (with `clm_workflow_queue` as a deliberate exception that failed loud where the
-others didn't) — that logic has been removed now that `Validate()` covers it once, upfront,
-for all 6 types uniformly.
+Once `Validate()` has passed, the CLM resource types' `List()` calls return API errors like
+any other resource type's, apart from the CLM 404 cases described below.
 
 CLM permission sets sync for visibility only — DocuSign's CLM API has no endpoint to
 assign or unassign a permission set, so they cannot be granted or revoked through this
@@ -197,6 +187,29 @@ treated as "this member has no workflow queues" and returns empty grants. To avo
 information, make sure the authenticated user has the CLM permissions required to view
 every member's workflow queues (task groups).
 
+**Folder permissions.** The authenticated user must be able to read every CLM folder from
+the root folder down, plus the `home`, `other sources` and `salesforce` system folders if the
+account has them. If it can't read the root folder, or CLM rejects a system folder lookup with
+anything other than a 404 with CLM error code 108 ("Invalid System Folder"), the sync fails. A
+404 reading a folder, its subfolders or its security also fails the sync, since CLM answers 404
+both for a folder the credential can't see and for one deleted while the sync runs. If the folder
+whose ID the error shows still exists, give the credential read access to it. Any other error is
+returned, so the sync retries or fails.
+
+C1 syncs every CLM folder reachable from the root folder, at any depth, plus the
+home, other sources and salesforce system folders, if the account has them, and everything
+below them. Folders in CLM's Trash folder are not filtered out. Folder grants come from each
+folder's explicit security; access inherited from a parent folder does not appear as a grant.
+
+The folder walk makes four lookups (the root folder and the three system folders), then one CLM
+API call per folder (the folder with its subfolders and its security), plus one per page of 100
+subfolders for a folder whose subfolders don't all come back with it, and one more for a folder
+whose security doesn't come back with it: at least 1,504 calls for
+1,500 folders, and about twice that if CLM doesn't return a folder's subfolders complete. CLM's
+[documented limits](https://developers.docusign.com/docs/clm-api/clm101/rules-and-limits) are
+6,250 calls per 15-minute interval and an hourly cap, both per account, so the other CLM
+resource types and other CLM integrations on the account draw from the same budget.
+
 The CLM Object API's base URL is resolved via a separate account discovery call
 (`GET /api/v2/{accountId}/account` on `auth.springcm.com`/`authuat.springcm.com`,
 authenticated with the same access token), confirmed via DocuSign's CLM API 101
@@ -205,13 +218,6 @@ implementation time, so the connector checks a short list of likely field names
 (`ApiBaseUrl`, `api_base_url`, `ObjectApiUrl`, and similar) and fails with the actual
 field names it received if none match — that error message is the first thing to check
 if the connector can't resolve the CLM base URL against a real account.
-
-Folder discovery (`SearchFolders`) creates a folder search task with the body
-`{"Title": ""}`. CLM requires a recognized search parameter: an empty body, and every
-other property name tried, is rejected with ErrorCode 1024 "no valid search parameter".
-`Title` is a documented `FolderSearchTask` request field and matches as a substring, so
-an empty string matches every folder — confirmed against a real CLM account with 100
-folders.
 
 # Getting Started
 

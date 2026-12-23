@@ -21,6 +21,9 @@ type fakeSessionStore struct {
 	setManyErr   error
 	getErr       error
 	setErr       error
+
+	// getManyErrFromCall, when set, makes getManyErr apply only from that GetMany call on (1-based).
+	getManyErrFromCall int
 }
 
 func newFakeSessionStore() *fakeSessionStore {
@@ -63,7 +66,7 @@ func (store *fakeSessionStore) Get(ctx context.Context, key string, opts ...sess
 
 func (store *fakeSessionStore) GetMany(ctx context.Context, keys []string, opts ...sessions.SessionStoreOption) (map[string][]byte, []string, error) {
 	store.getManyCalls++
-	if store.getManyErr != nil {
+	if store.getManyErr != nil && store.getManyCalls >= store.getManyErrFromCall {
 		return nil, nil, store.getManyErr
 	}
 	found := make(map[string][]byte)

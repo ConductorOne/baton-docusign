@@ -38,7 +38,7 @@ func (g *signingGroupBuilder) List(ctx context.Context, _ *v2.ResourceId, attr r
 		PageToken: pageToken,
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("baton-docusign: listing signing groups: %w", err)
 	}
 
 	for _, newAnnotation := range newAnnos {
@@ -88,7 +88,7 @@ func (g *signingGroupBuilder) Grants(ctx context.Context, groupResource *v2.Reso
 		PageToken: pageToken,
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get group users for %s: %w", groupResource.Id.Resource, err)
+		return nil, nil, fmt.Errorf("baton-docusign: failed to get signing group users for %s: %w", groupResource.Id.Resource, err)
 	}
 	grants := make([]*v2.Grant, 0, len(signingGroupMembers))
 	for _, user := range signingGroupMembers {
@@ -139,7 +139,7 @@ func (g *signingGroupBuilder) Grants(ctx context.Context, groupResource *v2.Reso
 // Grant adds a user to a signing group by calling the UpdateSigningGroup API.
 func (g *signingGroupBuilder) Grant(ctx context.Context, principal *v2.Resource, entitlement *v2.Entitlement) ([]*v2.Grant, annotations.Annotations, error) {
 	if principal.Id.ResourceType != userResourceType.Id {
-		return nil, nil, fmt.Errorf("invalid principal type: expected %s, got %s", userResourceType.Id, principal.Id.ResourceType)
+		return nil, nil, fmt.Errorf("baton-docusign: invalid principal type: expected %s, got %s", userResourceType.Id, principal.Id.ResourceType)
 	}
 
 	signingGroupID := entitlement.Resource.Id.Resource
@@ -148,12 +148,12 @@ func (g *signingGroupBuilder) Grant(ctx context.Context, principal *v2.Resource,
 	// Get user details to obtain email and username.
 	userDetails, _, err := g.client.GetUserDetails(ctx, userID)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get user details: %w", err)
+		return nil, nil, fmt.Errorf("baton-docusign: failed to get user details: %w", err)
 	}
 
 	_, annos, err := g.client.UpdateSigningGroup(ctx, signingGroupID, buildSigningGroupRequest(userDetails))
 	if err != nil {
-		return nil, annos, fmt.Errorf("failed to grant signing group membership: %w", err)
+		return nil, annos, fmt.Errorf("baton-docusign: failed to grant signing group membership: %w", err)
 	}
 
 	return nil, annos, nil
@@ -167,14 +167,14 @@ func (g *signingGroupBuilder) Revoke(ctx context.Context, grantObj *v2.Grant) (a
 	// Get user details to obtain email for the signing group remove request.
 	userDetails, _, err := g.client.GetUserDetails(ctx, userID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get user details for %s: %w", userID, err)
+		return nil, fmt.Errorf("baton-docusign: failed to get user details for %s: %w", userID, err)
 	}
 
 	// Note: DocuSign API returns {} with 200 if user is not in the signing group (idempotent).
 	// We skip membership validation to avoid costly pagination through potentially thousands of users.
 	_, annos, err := g.client.DeleteSigningGroupUsers(ctx, signingGroupID, buildSigningGroupRequest(userDetails))
 	if err != nil {
-		return annos, fmt.Errorf("failed to remove user %s from signing group %s: %w", userID, signingGroupID, err)
+		return annos, fmt.Errorf("baton-docusign: failed to remove user %s from signing group %s: %w", userID, signingGroupID, err)
 	}
 
 	return annos, nil
