@@ -119,6 +119,9 @@ func (s *Server) handleListChildFolders(w http.ResponseWriter, r *http.Request) 
 	}
 
 	page, meta := pageSlice(r, s.folderChildren[id])
+	if emptyFrom, ok := s.childFoldersEmptyFrom[id]; ok && meta.Offset >= emptyFrom {
+		page = nil
+	}
 	writeJSON(w, client.ClmFolderPage{ClmPage: meta, Items: s.childFolderItems(page)})
 }
 

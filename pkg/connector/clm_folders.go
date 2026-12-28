@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/conductorone/baton-docusign/pkg/client"
 	v2 "github.com/conductorone/baton-sdk/pb/c1/connector/v2"
@@ -69,6 +70,8 @@ type clmFolderBuilder struct {
 	client       *client.Client
 	// includeRoles reports whether clm_role is synced; role entries outside client.ClmRoles resolve only to the roles its List recorded.
 	includeRoles bool
+	// folderIDs, when set, are the only folders List returns; sorted and without duplicates.
+	folderIDs []string
 }
 
 func (f *clmFolderBuilder) ResourceType(_ context.Context) *v2.ResourceType {
@@ -78,9 +81,13 @@ func (f *clmFolderBuilder) ResourceType(_ context.Context) *v2.ResourceType {
 // clmSystemFolderTypes are the system folder types that can sit outside the root folder's tree.
 var clmSystemFolderTypes = []string{"home", "other sources", "salesforce"}
 
-// List returns the root and system folders on the unparented call and a folder's direct
-// children otherwise.
+// List returns the configured folders, or else the root and system folders, on the unparented
+// call and a folder's direct children otherwise.
 func (f *clmFolderBuilder) List(ctx context.Context, parentResourceID *v2.ResourceId, attr rs.SyncOpAttrs) ([]*v2.Resource, *rs.SyncOpResults, error) {
+	if parentResourceID == nil && len(f.folderIDs) > 0 {
+		return f.listConfiguredFolder(ctx, attr)
+	}
+
 	if parentResourceID == nil {
 		rootFolder, annos, err := f.client.GetRootFolder(ctx)
 		if err != nil {
@@ -177,6 +184,42 @@ func (f *clmFolderBuilder) List(ctx context.Context, parentResourceID *v2.Resour
 		Annotations:   annos,
 		NextPageToken: nextPageToken,
 	}, nil
+}
+
+// listConfiguredFolder returns one configured folder per page, without its subfolders. The page
+// token is the last folder ID read.
+func (f *clmFolderBuilder) listConfiguredFolder(ctx context.Context, attr rs.SyncOpAttrs) ([]*v2.Resource, *rs.SyncOpResults, error) {
+	folderIndex, alreadyRead := slices.BinarySearch(f.folderIDs, attr.PageToken.Token)
+	if alreadyRead {
+		folderIndex++
+	}
+	if folderIndex == len(f.folderIDs) {
+		return nil, &rs.SyncOpResults{}, nil
+	}
+
+	folderID := f.folderIDs[folderIndex]
+	folder, annos, err := f.client.GetFolder(ctx, folderID, "Security")
+	if err != nil {
+		return nil, nil, fmt.Errorf("baton-docusign: listing CLM folder %s from docusign-clm-folder-ids: %w", folderID, err)
+	}
+	// No ChildResourceType annotation, so the SDK never lists its subfolders.
+	folderResource, err := rs.NewResource(folder.Name, clmFolderResourceType, clmIDFromHref(folder.Href))
+	if err != nil {
+		return nil, nil, fmt.Errorf("baton-docusign: failed to build CLM folder resource: %w", err)
+	}
+	// Stored when the read returned it, so Grants doesn't read the folder again.
+	if folder.Security != nil {
+		err = session.SetManyJSON(ctx, attr.Session, map[string]client.ClmFolderSecurity{folderResource.Id.Resource: *folder.Security}, sessions.WithPrefix(clmFolderSecuritySessionPrefix))
+		if err != nil {
+			return nil, nil, fmt.Errorf("baton-docusign: storing security for CLM folder %s in the session store: %w", folderID, err)
+		}
+	}
+
+	nextPageToken := ""
+	if folderIndex+1 < len(f.folderIDs) {
+		nextPageToken = folderID
+	}
+	return []*v2.Resource{folderResource}, &rs.SyncOpResults{NextPageToken: nextPageToken, Annotations: annos}, nil
 }
 
 // Entitlements returns nil — the SDK does not call this when StaticEntitlementSyncerV2
@@ -323,7 +366,7 @@ func logSkippedFolderSecurityEntry(ctx context.Context, kind, accessType string,
 // only the one entry belonging to this principal (in whichever of Groups/Roles/Users
 // it belongs to), and sends the complete state back — see clmFolderSecurityToWrite and
 // PatchFolderSecurity's doc for why sending only the changed entry isn't safe. Uses
-// GetFolderFresh since this must see the result of any write that just happened.
+// GetFolderFresh, which keeps a 404 as NotFound.
 func (f *clmFolderBuilder) Grant(ctx context.Context, principal *v2.Resource, ent *v2.Entitlement) ([]*v2.Grant, annotations.Annotations, error) {
 	accessType, ok := clmAccessTypeForSlug(ent.Slug)
 	if !ok {
@@ -538,11 +581,24 @@ func (f *clmFolderBuilder) Revoke(ctx context.Context, grantObj *v2.Grant) (anno
 	return patchAnnos, nil
 }
 
-func newClmFolderBuilder(c *client.Client, includeRoles bool) *clmFolderBuilder {
+// normalizeClmFolderIDs trims, sorts and dedupes the IDs; listConfiguredFolder's page token depends on that order.
+func normalizeClmFolderIDs(folderIDs []string) []string {
+	var normalized []string
+	for _, folderID := range folderIDs {
+		if trimmed := strings.TrimSpace(folderID); trimmed != "" {
+			normalized = append(normalized, trimmed)
+		}
+	}
+	slices.Sort(normalized)
+	return slices.Compact(normalized)
+}
+
+func newClmFolderBuilder(c *client.Client, includeRoles bool, folderIDs []string) *clmFolderBuilder {
 	return &clmFolderBuilder{
 		resourceType: clmFolderResourceType,
 		client:       c,
 		includeRoles: includeRoles,
+		folderIDs:    normalizeClmFolderIDs(folderIDs),
 	}
 }
 

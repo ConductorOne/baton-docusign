@@ -132,6 +132,7 @@ type Server struct {
 	forcedListMembersStatus int // when non-zero, GET .../members fails with this HTTP status, for tests
 
 	forcedChildFoldersErrors map[string]forcedClmError // folderID -> forced GET .../folders/{id}/folders error, for tests
+	childFoldersEmptyFrom    map[string]int            // folderID -> offset from which GET .../folders/{id}/folders pages are empty, for tests
 
 	expandedReadNotFoundFolderIDs map[string]bool // folder IDs whose GET .../folders/{id} answers 404 when it expands Security or Folders, for tests
 	securityOmittedFolderIDs      map[string]bool // folder IDs whose GET .../folders/{id} leaves Security out even when it expands it, for tests
@@ -186,6 +187,14 @@ func (s *Server) ForceListChildFoldersError(folderID string, status, errorCode i
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.forcedChildFoldersErrors[folderID] = forcedClmError{status: status, errorCode: errorCode}
+}
+
+// SetChildFoldersEmptyFrom makes GET .../folders/{id}/folders return empty pages from offset on
+// for this folderID, with Total unchanged.
+func (s *Server) SetChildFoldersEmptyFrom(folderID string, offset int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.childFoldersEmptyFrom[folderID] = offset
 }
 
 // SetFolderExpandedReadNotFound makes GET .../folders/{id} answer 404 for this folderID when it
@@ -499,6 +508,7 @@ func newState() *Server {
 		folderChildren:                   make(map[string][]string),
 		systemFolderIDs:                  make(map[string]string),
 		forcedChildFoldersErrors:         make(map[string]forcedClmError),
+		childFoldersEmptyFrom:            make(map[string]int),
 		expandedReadNotFoundFolderIDs:    make(map[string]bool),
 		securityOmittedFolderIDs:         make(map[string]bool),
 		forcedSystemFolderErrors:         make(map[string]forcedClmError),

@@ -97,7 +97,7 @@ var (
 
 	// clmFolderResourceType represents CLM folders and their security assignments
 	// (folder security is modeled as this resource type's Entitlements/Grants). Folders
-	// nest, so the type is its own ChildResourceType, like each folder instance.
+	// nest, so the type is its own ChildResourceType, like each folder the tree walk lists.
 	clmFolderResourceType = &v2.ResourceType{
 		Id:          "clm_folder",
 		DisplayName: "CLM Folder",

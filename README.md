@@ -187,7 +187,7 @@ treated as "this member has no workflow queues" and returns empty grants. To avo
 information, make sure the authenticated user has the CLM permissions required to view
 every member's workflow queues (task groups).
 
-**Folder permissions.** The authenticated user must be able to read every CLM folder from
+**Folder permissions.** Without `--docusign-clm-folder-ids`, the authenticated user must be able to read every CLM folder from
 the root folder down, plus the `home`, `other sources` and `salesforce` system folders if the
 account has them. If it can't read the root folder, or CLM rejects a system folder lookup with
 anything other than a 404 with CLM error code 108 ("Invalid System Folder"), the sync fails. A
@@ -201,7 +201,15 @@ home, other sources and salesforce system folders, if the account has them, and 
 below them. Folders in CLM's Trash folder are not filtered out. Folder grants come from each
 folder's explicit security; access inherited from a parent folder does not appear as a grant.
 
-The folder walk makes four lookups (the root folder and the three system folders), then one CLM
+The optional `--docusign-clm-folder-ids` flag (`BATON_DOCUSIGN_CLM_FOLDER_IDS`, comma-separated; **CLM Folder IDs** in C1)
+limits this. Empty, the default, syncs every CLM folder as described above. When set, only the listed
+folders sync, without their parent folders or subfolders, and C1 removes any other CLM folder it synced before.
+The flag only applies when the `clm_folder` resource type is enabled for sync.
+Each ID is the last segment of the folder's CLM API `Href`. The listed folders take one CLM API call each
+during the sync, plus one for a folder whose security doesn't come back with it. If a listed folder can't
+be read, for example because it was deleted or its ID is mistyped, the whole sync fails until you fix or remove that ID.
+
+Without `--docusign-clm-folder-ids`, the folder walk makes four lookups (the root folder and the three system folders), then one CLM
 API call per folder (the folder with its subfolders and its security), plus one per page of 100
 subfolders for a folder whose subfolders don't all come back with it, and one more for a folder
 whose security doesn't come back with it: at least 1,504 calls for
@@ -344,6 +352,7 @@ Flags:
       --demo                                             Set to true for demo environment, false for production ($BATON_DEMO)
       --docusign-client-id string                        required: OAuth 2.0 Client ID from your DocuSign developer app ($BATON_DOCUSIGN_CLIENT_ID)
       --docusign-client-secret string                    required: OAuth 2.0 Client Secret from your DocuSign developer app ($BATON_DOCUSIGN_CLIENT_SECRET)
+      --docusign-clm-folder-ids strings                  Sync only these CLM folders, without their subfolders. Each ID is the last segment of the folder's CLM API Href. Leave empty to sync every CLM folder. Only applies when CLM folders are enabled for sync. ($BATON_DOCUSIGN_CLM_FOLDER_IDS)
       --external-resource-c1z string                     The path to the c1z file to sync external baton resources with ($BATON_EXTERNAL_RESOURCE_C1Z)
       --external-resource-entitlement-id-filter string   The entitlement that external users, groups must have access to sync external baton resources ($BATON_EXTERNAL_RESOURCE_ENTITLEMENT_ID_FILTER)
   -f, --file string                                      The path to the c1z file to sync with ($BATON_FILE) (default "sync.c1z")

@@ -76,7 +76,7 @@ func TestClmFolderBuilder_List_FailsWhenClmUnavailable(t *testing.T) {
 	// See clm_members_test.go's identical test for the full rationale.
 	s, _ := clmtest.NewServer(t)
 	badClient := s.NewClientWithToken("wrong-token")
-	b := newClmFolderBuilder(badClient, true)
+	b := newClmFolderBuilder(badClient, true, nil)
 	ctx := context.Background()
 
 	resources, _, err := b.List(ctx, nil, rs.SyncOpAttrs{PageToken: pagination.Token{Size: 10}})
@@ -90,7 +90,7 @@ func TestClmFolderBuilder_List_FailsWhenClmUnavailable(t *testing.T) {
 
 func TestClmFolderBuilder_List(t *testing.T) {
 	_, clmClient := clmtest.NewServer(t)
-	folderBuilder := newClmFolderBuilder(clmClient, true)
+	folderBuilder := newClmFolderBuilder(clmClient, true, nil)
 	ctx := context.Background()
 	store := newFakeSessionStore()
 
@@ -132,7 +132,7 @@ func TestClmFolderBuilder_List_LaterPageNotFoundFailsSync(t *testing.T) {
 		t.Run(strconv.Itoa(errorCode), func(t *testing.T) {
 			srv, clmClient := clmtest.NewServer(t)
 			srv.SeedFolderTree()
-			folderBuilder := newClmFolderBuilder(clmClient, true)
+			folderBuilder := newClmFolderBuilder(clmClient, true, nil)
 			agreementsID := &v2.ResourceId{ResourceType: clmFolderResourceType.Id, Resource: "folder-agreements"}
 
 			_, firstPage, err := folderBuilder.List(context.Background(), agreementsID, rs.SyncOpAttrs{Session: newFakeSessionStore()})
@@ -152,7 +152,7 @@ func TestClmFolderBuilder_List_LaterPageNotFoundFailsSync(t *testing.T) {
 func TestClmFolderBuilder_List_SystemFolderNotFoundFailsSync(t *testing.T) {
 	srv, clmClient := clmtest.NewServer(t)
 	srv.ForceSystemFolderError("home", http.StatusNotFound, 104)
-	folderBuilder := newClmFolderBuilder(clmClient, true)
+	folderBuilder := newClmFolderBuilder(clmClient, true, nil)
 
 	_, _, err := folderBuilder.List(context.Background(), nil, rs.SyncOpAttrs{})
 	if status.Code(err) != codes.PermissionDenied {
@@ -163,7 +163,7 @@ func TestClmFolderBuilder_List_SystemFolderNotFoundFailsSync(t *testing.T) {
 func TestClmFolderBuilder_List_EmitsSystemFoldersWithTheirParents(t *testing.T) {
 	srv, clmClient := clmtest.NewServer(t)
 	srv.SeedFolderTree()
-	folderBuilder := newClmFolderBuilder(clmClient, true)
+	folderBuilder := newClmFolderBuilder(clmClient, true, nil)
 
 	topLevelFolders, _, err := folderBuilder.List(context.Background(), nil, rs.SyncOpAttrs{})
 	if err != nil {
@@ -191,7 +191,7 @@ func TestClmFolderBuilder_List_WalksWholeFolderTree(t *testing.T) {
 	srv, clmClient := clmtest.NewServer(t)
 	srv.SeedFolderTree()
 
-	assertClmFolderWalkReachesWholeTree(t, srv, newClmFolderBuilder(clmClient, true))
+	assertClmFolderWalkReachesWholeTree(t, srv, newClmFolderBuilder(clmClient, true, nil))
 }
 
 // assertClmFolderWalkReachesWholeTree drives List the way the SDK does: one unparented call,
@@ -259,7 +259,7 @@ func assertClmFolderWalkReachesWholeTree(t *testing.T, srv *clmtest.Server, fold
 // The first page of a folder's subfolders also stores the folder's security for Grants, even when it is empty.
 func TestClmFolderBuilder_List_StoresParentSecurityForGrants(t *testing.T) {
 	srv, clmClient := clmtest.NewServer(t)
-	folderBuilder := newClmFolderBuilder(clmClient, true)
+	folderBuilder := newClmFolderBuilder(clmClient, true, nil)
 	ctx := context.Background()
 	store := newFakeSessionStore()
 
@@ -290,7 +290,7 @@ func TestClmFolderBuilder_List_StoresParentSecurityForGrants(t *testing.T) {
 func TestClmFolderBuilder_List_ReadsAndStoresFolderOnce(t *testing.T) {
 	srv, clmClient := clmtest.NewServer(t)
 	srv.SeedFolderTree() // folder-agreements has 150 direct children
-	folderBuilder := newClmFolderBuilder(clmClient, true)
+	folderBuilder := newClmFolderBuilder(clmClient, true, nil)
 	store := newFakeSessionStore()
 	agreementsID := &v2.ResourceId{ResourceType: clmFolderResourceType.Id, Resource: "folder-agreements"}
 
@@ -373,7 +373,7 @@ func TestClmFolderBuilder_List_CompleteEmbeddedPageMakesNoChildFoldersCall(t *te
 			srv, clmClient := clmtest.NewServer(t)
 			srv.SeedFolderTree()
 
-			gotIDs := listAllClmSubfolderIDs(t, newClmFolderBuilder(clmClient, true), testCase.folderID)
+			gotIDs := listAllClmSubfolderIDs(t, newClmFolderBuilder(clmClient, true, nil), testCase.folderID)
 			if len(gotIDs) != testCase.wantChildren {
 				t.Errorf("expected %d subfolders, got %d", testCase.wantChildren, len(gotIDs))
 			}
@@ -405,7 +405,7 @@ func TestClmFolderBuilder_List_IncompleteEmbeddedPageListsFromFirstPage(t *testi
 			srv.SeedFolderTree()
 			srv.SetExpandedFoldersOmit(testCase.omit)
 
-			gotIDs := listAllClmSubfolderIDs(t, newClmFolderBuilder(clmClient, true), testCase.folderID)
+			gotIDs := listAllClmSubfolderIDs(t, newClmFolderBuilder(clmClient, true, nil), testCase.folderID)
 			if len(gotIDs) != testCase.wantChildren {
 				t.Fatalf("expected %d subfolders, got %d", testCase.wantChildren, len(gotIDs))
 			}
@@ -431,7 +431,8 @@ func TestClmFolderBuilder_List_ReturnsSessionStoreError(t *testing.T) {
 	store := newFakeSessionStore()
 	store.setManyErr = errors.New("session store unavailable")
 
-	_, _, err := newClmFolderBuilder(clmClient, true).List(context.Background(), &v2.ResourceId{ResourceType: clmFolderResourceType.Id, Resource: "folder-contracts"}, rs.SyncOpAttrs{Session: store})
+	parentID := &v2.ResourceId{ResourceType: clmFolderResourceType.Id, Resource: "folder-contracts"}
+	_, _, err := newClmFolderBuilder(clmClient, true, nil).List(context.Background(), parentID, rs.SyncOpAttrs{Session: store})
 	if !errors.Is(err, store.setManyErr) {
 		t.Fatalf("expected the session store error to propagate, got %v", err)
 	}
@@ -463,7 +464,7 @@ func TestClmFolderBuilder_List_FirstPageNotFoundFailsSync(t *testing.T) {
 			store := newFakeSessionStore()
 
 			parentID := &v2.ResourceId{ResourceType: clmFolderResourceType.Id, Resource: testCase.folderID}
-			_, _, err := newClmFolderBuilder(clmClient, true).List(context.Background(), parentID, rs.SyncOpAttrs{Session: store})
+			_, _, err := newClmFolderBuilder(clmClient, true, nil).List(context.Background(), parentID, rs.SyncOpAttrs{Session: store})
 			if status.Code(err) != codes.PermissionDenied {
 				t.Fatalf("expected PermissionDenied, got %s (err: %v)", status.Code(err), err)
 			}
@@ -477,6 +478,76 @@ func TestClmFolderBuilder_List_FirstPageNotFoundFailsSync(t *testing.T) {
 				t.Errorf("expected no stored security after a failed List, got %v", stored)
 			}
 		})
+	}
+}
+
+// With configured folder IDs, List returns only those folders and stores their security for Grants.
+func TestClmFolderBuilder_List_ConfiguredFolders(t *testing.T) {
+	srv, clmClient := clmtest.NewServer(t)
+	srv.ForceSystemFolderError("home", http.StatusInternalServerError, 0)
+	configuredIDs := []string{"folder-contracts", "folder-templates"}
+	// Unsorted and repeated on purpose: each folder is still read once.
+	folderBuilder := newClmFolderBuilder(clmClient, true, []string{"folder-templates", "folder-contracts", " folder-templates"})
+	ctx := context.Background()
+	store := newFakeSessionStore()
+
+	var resources []*v2.Resource
+	pageToken := ""
+	for pageIndex := range configuredIDs {
+		page, syncResults, err := folderBuilder.List(ctx, nil, rs.SyncOpAttrs{Session: store, PageToken: pagination.Token{Token: pageToken}})
+		if err != nil {
+			t.Fatalf("List page %d: %v", pageIndex, err)
+		}
+		if len(page) != 1 {
+			t.Fatalf("expected one folder on page %d, got %d", pageIndex, len(page))
+		}
+		resources = append(resources, page...)
+		pageToken = syncResults.NextPageToken
+		if isLastPage := pageIndex == len(configuredIDs)-1; isLastPage != (pageToken == "") {
+			t.Fatalf("unexpected next page token %q on page %d", pageToken, pageIndex)
+		}
+	}
+	var gotIDs []string
+	for _, resource := range resources {
+		gotIDs = append(gotIDs, resource.Id.Resource)
+		if resource.ParentResourceId != nil {
+			t.Errorf("expected %s to have no parent, got %v", resource.Id.Resource, resource.ParentResourceId)
+		}
+		resourceAnnos := annotations.Annotations(resource.Annotations)
+		if resourceAnnos.Contains(&v2.ChildResourceType{}) {
+			t.Errorf("expected %s to have no ChildResourceType annotation", resource.Id.Resource)
+		}
+	}
+	if !reflect.DeepEqual(gotIDs, configuredIDs) {
+		t.Errorf("expected folders %v, got %v", configuredIDs, gotIDs)
+	}
+	if queries := srv.FolderReadQueries(); len(queries) != len(configuredIDs) {
+		t.Errorf("expected one read per configured folder, got %v", queries)
+	}
+
+	grants, _, err := folderBuilder.Grants(ctx, resources[0], rs.SyncOpAttrs{Session: store})
+	if err != nil {
+		t.Fatalf("Grants: %v", err)
+	}
+	if len(grants) == 0 {
+		t.Error("expected grants from the stored security, got none")
+	}
+	if queries := srv.FolderReadQueries(); len(queries) != len(configuredIDs) {
+		t.Errorf("expected Grants to make no folder read, got %v", queries)
+	}
+}
+
+func TestClmFolderBuilder_List_ConfiguredFolderNotFoundFailsSync(t *testing.T) {
+	_, clmClient := clmtest.NewServer(t)
+	folderBuilder := newClmFolderBuilder(clmClient, true, []string{"folder-contracts", "folder-gone"})
+
+	pageAttrs := rs.SyncOpAttrs{Session: newFakeSessionStore(), PageToken: pagination.Token{Token: "folder-contracts"}}
+	resources, _, err := folderBuilder.List(context.Background(), nil, pageAttrs)
+	if status.Code(err) != codes.PermissionDenied || !strings.Contains(err.Error(), "folder-gone") {
+		t.Fatalf("expected PermissionDenied naming folder-gone, got %s (err: %v)", status.Code(err), err)
+	}
+	if len(resources) != 0 {
+		t.Errorf("expected no resources, got %d", len(resources))
 	}
 }
 
@@ -508,7 +579,7 @@ func TestClmFolderBuilder_Grants_SecurityNotFoundFailsSync(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewResource: %v", err)
 			}
-			grants, _, err := newClmFolderBuilder(clmClient, true).Grants(context.Background(), folderResource, rs.SyncOpAttrs{Session: newFakeSessionStore()})
+			grants, _, err := newClmFolderBuilder(clmClient, true, nil).Grants(context.Background(), folderResource, rs.SyncOpAttrs{Session: newFakeSessionStore()})
 			if status.Code(err) != codes.PermissionDenied {
 				t.Fatalf("expected PermissionDenied, got %s (err: %v)", status.Code(err), err)
 			}
@@ -524,7 +595,7 @@ func TestClmFolderBuilder_Grants_SecurityNotFoundFailsSync(t *testing.T) {
 
 func TestClmFolderBuilder_StaticEntitlements(t *testing.T) {
 	_, c := clmtest.NewServer(t)
-	b := newClmFolderBuilder(c, true)
+	b := newClmFolderBuilder(c, true, nil)
 	ctx := context.Background()
 
 	ents, _, err := b.StaticEntitlements(ctx, rs.SyncOpAttrs{})
@@ -554,7 +625,7 @@ func TestClmFolderBuilder_Grants_MapsAndSkipsCorrectly(t *testing.T) {
 	// emit exactly 7 grants, skipping the Custom entry rather than approximating it and
 	// skipping the role clm_role does not sync.
 	_, c := clmtest.NewServer(t)
-	b := newClmFolderBuilder(c, true)
+	b := newClmFolderBuilder(c, true, nil)
 	ctx := context.Background()
 
 	folderResource, err := rs.NewResource("Contracts", clmFolderResourceType, "folder-contracts")
@@ -604,7 +675,7 @@ func TestClmFolderBuilder_Grants_RoleGrants(t *testing.T) {
 		t.Fatalf("NewResource: %v", err)
 	}
 
-	grants, _, err := newClmFolderBuilder(c, true).Grants(context.Background(), folderResource, rs.SyncOpAttrs{Session: store})
+	grants, _, err := newClmFolderBuilder(c, true, nil).Grants(context.Background(), folderResource, rs.SyncOpAttrs{Session: store})
 	if err != nil {
 		t.Fatalf("Grants: %v", err)
 	}
@@ -650,7 +721,7 @@ func TestClmFolderBuilder_Grants_SkipsRolesWhenClmRoleIsNotSynced(t *testing.T) 
 		t.Fatalf("NewResource: %v", err)
 	}
 
-	grants, _, err := newClmFolderBuilder(c, false).Grants(context.Background(), folderResource, rs.SyncOpAttrs{Session: store})
+	grants, _, err := newClmFolderBuilder(c, false, nil).Grants(context.Background(), folderResource, rs.SyncOpAttrs{Session: store})
 	if err != nil {
 		t.Fatalf("Grants: %v", err)
 	}
@@ -672,7 +743,7 @@ func TestClmFolderBuilder_Grants_ShippedRolesWithoutStoredRoles(t *testing.T) {
 		t.Fatalf("NewResource: %v", err)
 	}
 
-	grants, _, err := newClmFolderBuilder(c, true).Grants(context.Background(), folderResource, rs.SyncOpAttrs{Session: newFakeSessionStore()})
+	grants, _, err := newClmFolderBuilder(c, true, nil).Grants(context.Background(), folderResource, rs.SyncOpAttrs{Session: newFakeSessionStore()})
 	if err != nil {
 		t.Fatalf("Grants: %v", err)
 	}
@@ -690,7 +761,7 @@ func TestClmFolderBuilder_Grants_ShippedRolesWithoutStoredRoles(t *testing.T) {
 
 func TestClmFolderBuilder_Grants_PropagatesSecuritySessionReadError(t *testing.T) {
 	_, c := clmtest.NewServer(t)
-	b := newClmFolderBuilder(c, true)
+	b := newClmFolderBuilder(c, true, nil)
 	store := newFakeSessionStore()
 	store.getManyErr = errors.New("session store unavailable")
 
@@ -706,7 +777,7 @@ func TestClmFolderBuilder_Grants_PropagatesSecuritySessionReadError(t *testing.T
 
 func TestClmFolderBuilder_Grants_PropagatesRoleSessionReadError(t *testing.T) {
 	_, c := clmtest.NewServer(t)
-	b := newClmFolderBuilder(c, true)
+	b := newClmFolderBuilder(c, true, nil)
 	store := newFakeSessionStore()
 	store.getManyErr = errors.New("session store unavailable")
 	store.getManyErrFromCall = 2
@@ -737,7 +808,7 @@ func TestClmFolderBuilder_Grants_ShippedRolesSkipSessionRead(t *testing.T) {
 		t.Fatalf("NewResource: %v", err)
 	}
 
-	grants, _, err := newClmFolderBuilder(c, true).Grants(ctx, folderResource, rs.SyncOpAttrs{Session: store})
+	grants, _, err := newClmFolderBuilder(c, true, nil).Grants(ctx, folderResource, rs.SyncOpAttrs{Session: store})
 	if err != nil {
 		t.Fatalf("Grants: %v", err)
 	}
@@ -763,7 +834,7 @@ func TestClmFolderBuilder_Grants_SkipsRoleNotSyncedAsClmRole(t *testing.T) {
 		t.Fatalf("PatchFolderSecurity (seed): %v", err)
 	}
 
-	b := newClmFolderBuilder(c, true)
+	b := newClmFolderBuilder(c, true, nil)
 	folderResource, err := rs.NewResource("Templates", clmFolderResourceType, "folder-templates")
 	if err != nil {
 		t.Fatalf("NewResource: %v", err)
@@ -782,7 +853,7 @@ func TestClmFolderBuilder_Grants_SkipsRoleNotSyncedAsClmRole(t *testing.T) {
 func TestClmFolderBuilder_Grants_UsesStoredSecurityWithoutFolderRead(t *testing.T) {
 	srv, c := clmtest.NewServer(t)
 	store := storeWithSyncedClmRoles(t, c)
-	folderBuilder := newClmFolderBuilder(c, true)
+	folderBuilder := newClmFolderBuilder(c, true, nil)
 	ctx := context.Background()
 
 	contractsID := &v2.ResourceId{ResourceType: clmFolderResourceType.Id, Resource: "folder-contracts"}
@@ -815,7 +886,7 @@ func TestClmFolderBuilder_Grants_ReadsSecurityWhenNotStored(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewResource: %v", err)
 	}
-	grants, _, err := newClmFolderBuilder(c, true).Grants(context.Background(), folderResource, rs.SyncOpAttrs{Session: storeWithSyncedClmRoles(t, c)})
+	grants, _, err := newClmFolderBuilder(c, true, nil).Grants(context.Background(), folderResource, rs.SyncOpAttrs{Session: storeWithSyncedClmRoles(t, c)})
 	if err != nil {
 		t.Fatalf("Grants: %v", err)
 	}
@@ -831,7 +902,7 @@ func TestClmFolderBuilder_Grants_ReadsSecurityWhenNotStored(t *testing.T) {
 func TestClmFolderBuilder_List_SecurityOmittedIsReadByGrants(t *testing.T) {
 	srv, c := clmtest.NewServer(t)
 	store := storeWithSyncedClmRoles(t, c)
-	folderBuilder := newClmFolderBuilder(c, true)
+	folderBuilder := newClmFolderBuilder(c, true, nil)
 	ctx := context.Background()
 
 	srv.SetFolderSecurityOmitted("folder-contracts", true)
@@ -870,7 +941,7 @@ func TestClmFolderBuilder_Grants_EmitsNothingWhenSecurityIsOmitted(t *testing.T)
 	if err != nil {
 		t.Fatalf("NewResource: %v", err)
 	}
-	grants, _, err := newClmFolderBuilder(c, true).Grants(context.Background(), folderResource, rs.SyncOpAttrs{Session: newFakeSessionStore()})
+	grants, _, err := newClmFolderBuilder(c, true, nil).Grants(context.Background(), folderResource, rs.SyncOpAttrs{Session: newFakeSessionStore()})
 	if err != nil {
 		t.Fatalf("Grants: %v", err)
 	}
@@ -932,7 +1003,7 @@ func TestClmFolderBuilder_Grants_LogsOnlyForGenuinelyUnrecognizedAccessType(t *t
 	core, logs := observer.New(zapcore.DebugLevel)
 	observedCtx := ctxzap.ToContext(ctx, zap.New(core))
 
-	b := newClmFolderBuilder(c, true)
+	b := newClmFolderBuilder(c, true, nil)
 	folderResource, err := rs.NewResource("Templates", clmFolderResourceType, "folder-templates")
 	if err != nil {
 		t.Fatalf("NewResource: %v", err)
@@ -948,7 +1019,7 @@ func TestClmFolderBuilder_Grants_LogsOnlyForGenuinelyUnrecognizedAccessType(t *t
 
 	// Scoped to the access_type field so this only counts the three skip-log lines
 	// Grants() emits, not any unrelated log traffic from the HTTP/cache layer
-	// underneath GetFolderFresh.
+	// underneath GetFolder.
 	entries := logs.FilterFieldKey("access_type").All()
 	if len(entries) != 3 {
 		t.Fatalf("expected exactly 3 log entries (one per Groups/Roles/Users branch, for the genuinely unrecognized AccessType only), got %d: %+v", len(entries), entries)
@@ -1020,7 +1091,7 @@ func TestClmFolderBuilder_Grants_LogsDistinctlyForCustomAccessType(t *testing.T)
 	core, logs := observer.New(zapcore.DebugLevel)
 	observedCtx := ctxzap.ToContext(ctx, zap.New(core))
 
-	b := newClmFolderBuilder(c, true)
+	b := newClmFolderBuilder(c, true, nil)
 	folderResource, err := rs.NewResource("Templates", clmFolderResourceType, "folder-templates")
 	if err != nil {
 		t.Fatalf("NewResource: %v", err)
@@ -1035,7 +1106,7 @@ func TestClmFolderBuilder_Grants_LogsDistinctlyForCustomAccessType(t *testing.T)
 	}
 
 	// Scoped to access_type-carrying entries only, like the sibling test above, so
-	// unrelated log traffic from the HTTP/cache layer underneath GetFolderFresh can't leak
+	// unrelated log traffic from the HTTP/cache layer underneath GetFolder can't leak
 	// into the count.
 	entries := logs.FilterFieldKey("access_type").All()
 	if len(entries) != 1 {
@@ -1054,7 +1125,7 @@ func TestClmFolderBuilder_Grants_LogsDistinctlyForCustomAccessType(t *testing.T)
 
 func TestClmFolderBuilder_GrantAndRevoke_Idempotent(t *testing.T) {
 	srv, c := clmtest.NewServer(t)
-	b := newClmFolderBuilder(c, true)
+	b := newClmFolderBuilder(c, true, nil)
 	ctx := context.Background()
 
 	// folder-templates starts with no Security entries.
@@ -1122,7 +1193,7 @@ func TestClmFolderBuilder_GrantAndRevoke_Idempotent(t *testing.T) {
 // untouched throughout.
 func TestClmFolderBuilder_GrantAndRevoke_PreservesOtherPrincipals(t *testing.T) {
 	srv, c := clmtest.NewServer(t)
-	b := newClmFolderBuilder(c, true)
+	b := newClmFolderBuilder(c, true, nil)
 	ctx := context.Background()
 
 	before := srv.FolderSecurity("folder-contracts")
@@ -1224,7 +1295,7 @@ func assertUsersPreserved(t *testing.T, before, after []client.ClmUserSecurityEn
 // that read-side shape.
 func TestClmFolderBuilder_GrantAndRevoke_ToleratesBareIDOnRead(t *testing.T) {
 	srv, c := clmtest.NewServer(t)
-	b := newClmFolderBuilder(c, true)
+	b := newClmFolderBuilder(c, true, nil)
 	ctx := context.Background()
 
 	// Seed folder-templates' group Security entry with a bare group ID, not the full
@@ -1281,7 +1352,7 @@ func clmIdentityOnlyResource(resourceType *v2.ResourceType, resourceID string) *
 // uses a fully-populated resource) to confirm Href is still derivable.
 func TestClmFolderBuilder_GrantAndRevoke_SurvivesIdentityOnlyPrincipal(t *testing.T) {
 	srv, c := clmtest.NewServer(t)
-	b := newClmFolderBuilder(c, true)
+	b := newClmFolderBuilder(c, true, nil)
 	ctx := context.Background()
 
 	folderResource, err := rs.NewResource("Templates", clmFolderResourceType, "folder-templates")
@@ -1366,7 +1437,7 @@ func TestClmFolderBuilder_GrantAndRevoke_SurvivesIdentityOnlyPrincipal(t *testin
 // firing instead of it.
 func TestClmFolderBuilder_GrantAndRevoke_RejectEmptyPrincipalID(t *testing.T) {
 	_, c := clmtest.NewServer(t)
-	b := newClmFolderBuilder(c, true)
+	b := newClmFolderBuilder(c, true, nil)
 	ctx := context.Background()
 
 	folderResource, err := rs.NewResource("Templates", clmFolderResourceType, "folder-templates")
@@ -1399,7 +1470,7 @@ func TestClmFolderBuilder_GrantAndRevoke_RejectEmptyPrincipalID(t *testing.T) {
 // folders collection root instead of failing clearly client-side.
 func TestClmFolderBuilder_GrantAndRevoke_RejectEmptyFolderID(t *testing.T) {
 	_, c := clmtest.NewServer(t)
-	b := newClmFolderBuilder(c, true)
+	b := newClmFolderBuilder(c, true, nil)
 	ctx := context.Background()
 
 	principal := clmIdentityOnlyResource(clmMemberResourceType, "member-dave")
@@ -1429,7 +1500,7 @@ func TestClmFolderBuilder_GrantAndRevoke_RejectEmptyFolderID(t *testing.T) {
 // or not the sample branch actually ran.
 func TestClmFolderBuilder_Grant_SurvivesIdentityOnlyPrincipal_SampleBranch(t *testing.T) {
 	srv, c := clmtest.NewServer(t)
-	b := newClmFolderBuilder(c, true)
+	b := newClmFolderBuilder(c, true, nil)
 	ctx := context.Background()
 
 	const sampleHost = "https://other.example.com"

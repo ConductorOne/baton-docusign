@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -176,7 +177,7 @@ func TestNewWithRefreshToken_StoresIncludeClm(t *testing.T) {
 		cb, err := NewWithRefreshToken(
 			ctx, false, "client-id", "client-secret", "https://redirect.example.com",
 			"refresh-token", "account-1", false, includeClm,
-			"https://clm.example.com", "https://api.example.com", false, false, false, false,
+			"https://clm.example.com", "https://api.example.com", false, false, false, false, nil,
 		)
 		if err != nil {
 			t.Fatalf("includeClm=%v: NewWithRefreshToken: %v", includeClm, err)
@@ -198,7 +199,7 @@ func TestNewWithTokenSource_StoresIncludeClm(t *testing.T) {
 
 	for _, includeClm := range []bool{true, false} {
 		cb, err := NewWithTokenSource(
-			ctx, false, tokenSource, "account-1", false, includeClm, "https://clm.example.com", false, false, false, false,
+			ctx, false, tokenSource, "account-1", false, includeClm, "https://clm.example.com", false, false, false, false, nil,
 		)
 		if err != nil {
 			t.Fatalf("includeClm=%v: NewWithTokenSource: %v", includeClm, err)
@@ -275,15 +276,22 @@ func TestNonClmAllowlistMatchesCI(t *testing.T) {
 // needs no mock server and no refresh token.
 func TestNew_IncludeClmDerivation(t *testing.T) {
 	ctx := context.Background()
+	configuredFolderIDs := []string{"folder-b", " folder-a"}
 	// Each case runs through both constructors, so a swapped bool in either one fails.
 	authPaths := []struct {
 		name        string
 		docusignCfg *cfg.Docusign
 		tokenSource oauth2.TokenSource
 	}{
-		{"token source", &cfg.Docusign{DocusignClientId: "client-id", DocusignClientSecret: "client-secret"}, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "tok"})},
-		{"refresh token", &cfg.Docusign{DocusignClientId: "client-id", DocusignClientSecret: "client-secret", RefreshToken: "tok", BaseUrl: "http://localhost"}, nil},
+		{"token source", &cfg.Docusign{
+			DocusignClientId: "client-id", DocusignClientSecret: "client-secret", DocusignClmFolderIds: configuredFolderIDs,
+		}, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "tok"})},
+		{"refresh token", &cfg.Docusign{
+			DocusignClientId: "client-id", DocusignClientSecret: "client-secret", RefreshToken: "tok", BaseUrl: "http://localhost",
+			DocusignClmFolderIds: configuredFolderIDs,
+		}, nil},
 	}
+	wantClmFolderIDs := []string{"folder-a", "folder-b"}
 
 	tests := []struct {
 		name                      string
@@ -326,7 +334,39 @@ func TestNew_IncludeClmDerivation(t *testing.T) {
 				if cb.includeClmRoles != tt.wantIncludeClmRoles {
 					t.Errorf("SyncResourceTypeIDs=%v: expected includeClmRoles=%v, got %v", tt.syncResourceTypeIDs, tt.wantIncludeClmRoles, cb.includeClmRoles)
 				}
+				var folderBuilder *clmFolderBuilder
+				for _, syncer := range cb.ResourceSyncers(ctx) {
+					if candidate, isFolderBuilder := syncer.(*clmFolderBuilder); isFolderBuilder {
+						folderBuilder = candidate
+					}
+				}
+				if folderBuilder == nil {
+					t.Fatal("expected a clm_folder syncer")
+				}
+				if !slices.Equal(folderBuilder.folderIDs, wantClmFolderIDs) {
+					t.Errorf("SyncResourceTypeIDs=%v: expected folderIDs=%v, got %v", tt.syncResourceTypeIDs, wantClmFolderIDs, folderBuilder.folderIDs)
+				}
 			})
 		}
+	}
+}
+
+func TestNormalizeClmFolderIDs(t *testing.T) {
+	tests := []struct {
+		name      string
+		folderIDs []string
+		want      []string
+	}{
+		{name: "nil input", folderIDs: nil, want: nil},
+		{name: "only empty entries", folderIDs: []string{"", "  "}, want: nil},
+		{name: "spaces", folderIDs: []string{" folder-b ", "\tfolder-a\n"}, want: []string{"folder-a", "folder-b"}},
+		{name: "duplicates", folderIDs: []string{"folder-a", "folder-b", " folder-a"}, want: []string{"folder-a", "folder-b"}},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := normalizeClmFolderIDs(testCase.folderIDs); !slices.Equal(got, testCase.want) {
+				t.Errorf("normalizeClmFolderIDs(%q) = %q, want %q", testCase.folderIDs, got, testCase.want)
+			}
+		})
 	}
 }

@@ -532,6 +532,11 @@ func (c *Client) ListChildFolders(ctx context.Context, folderID string, options 
 		return nil, "", nil, fmt.Errorf("failed to list child folders of CLM folder %s: %w", folderID, err)
 	}
 
+	// Ending the list here would drop the remaining folders, and C1 would delete them.
+	if len(page.Items) == 0 && page.Total > requestedPage.Offset {
+		return nil, "", anno, fmt.Errorf("failed to list child folders of CLM folder %s: CLM returned an empty page at offset %d of %d", folderID, requestedPage.Offset, page.Total)
+	}
+
 	nextToken, err := getClmNextToken(requestedPage, len(page.Items), page.Next != "", page.Total)
 	if err != nil {
 		return nil, "", anno, fmt.Errorf("failed to list child folders of CLM folder %s: %w", folderID, err)
@@ -796,8 +801,7 @@ func (c *Client) GetMemberGroups(ctx context.Context, memberID string) ([]ClmGro
 // GetMemberGroups' callers (Grant/Revoke) use it as a read-before-write immediately
 // before a Patch/Put to the same member's groups, so this bypasses the shared HTTP GET
 // cache: Patch/Put don't invalidate a prior cached read, and a cached response here
-// would go stale the moment a Grant or Revoke writes to it — see GetFolderFresh's doc
-// for the same issue on the folder-security path.
+// would go stale the moment a Grant or Revoke writes to it.
 func (c *Client) getMemberGroupsPage(ctx context.Context, memberID string, options PageOptions) ([]ClmGroup, string, annotations.Annotations, error) {
 	if err := c.ensureClmReady(ctx); err != nil {
 		return nil, "", nil, err

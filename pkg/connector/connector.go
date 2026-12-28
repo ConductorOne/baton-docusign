@@ -46,6 +46,8 @@ type Connector struct {
 	// filter. Gates clmFolderBuilder's folder-to-role grants and clmMemberBuilder's
 	// session-store writes, which only role grants read.
 	includeClmRoles bool
+	// clmFolderIDs limits clm_folder to these folders; empty syncs the whole tree.
+	clmFolderIDs []string
 }
 
 // Configure handles the OAuth2 authorization flow to obtain a refresh token.
@@ -95,7 +97,7 @@ func (d *Connector) ResourceSyncers(_ context.Context) []connectorbuilder.Resour
 		newClmRoleBuilder(d.client, d.includeClmMembers),
 		newClmGroupBuilder(d.client),
 		newClmPermissionSetBuilder(d.client),
-		newClmFolderBuilder(d.client, d.includeClmRoles),
+		newClmFolderBuilder(d.client, d.includeClmRoles, d.clmFolderIDs),
 		newClmWorkflowQueueBuilder(d.client),
 	}
 
@@ -178,6 +180,7 @@ func NewWithRefreshToken(
 	ctx context.Context, isDemo bool, clientId, clientSecret, redirectURI, refreshToken, accountId string,
 	includeSigningGroups, includeClm bool, clmBaseURLOverride, baseURLOverride string,
 	skipPermissionProfileResourceType, includeWorkflowQueues, includeClmMembers, includeClmRoles bool,
+	clmFolderIDs []string,
 ) (*Connector, error) {
 	l := ctxzap.Extract(ctx)
 
@@ -198,6 +201,7 @@ func NewWithRefreshToken(
 		includeWorkflowQueues:             includeWorkflowQueues,
 		includeClmMembers:                 includeClmMembers,
 		includeClmRoles:                   includeClmRoles,
+		clmFolderIDs:                      clmFolderIDs,
 	}, nil
 }
 
@@ -209,6 +213,7 @@ func NewWithTokenSource(
 	ctx context.Context, isDemo bool, tokenSource oauth2.TokenSource, accountId string,
 	includeSigningGroups, includeClm bool, clmBaseURLOverride string,
 	skipPermissionProfileResourceType, includeWorkflowQueues, includeClmMembers, includeClmRoles bool,
+	clmFolderIDs []string,
 ) (*Connector, error) {
 	docusignClient := client.NewClient(ctx, isDemo, tokenSource, accountId, clmBaseURLOverride)
 
@@ -220,6 +225,7 @@ func NewWithTokenSource(
 		includeWorkflowQueues:             includeWorkflowQueues,
 		includeClmMembers:                 includeClmMembers,
 		includeClmRoles:                   includeClmRoles,
+		clmFolderIDs:                      clmFolderIDs,
 	}, nil
 }
 
@@ -251,11 +257,15 @@ func New(ctx context.Context, docusignCfg *cfg.Docusign, opts *cli.ConnectorOpts
 		l.Debug("baton-docusign: clm_workflow_queue is enabled but clm_member is not — workflow queues are discovered per member, so this sync will produce zero queues and zero grants")
 	}
 
+	// Not gated on the local sync filter: C1's own resource type selection overrides it.
+	clmFolderIDs := docusignCfg.DocusignClmFolderIds
+
 	if opts.TokenSource != nil {
 		cbWithTokenSource, err := NewWithTokenSource(
 			ctx, isDemo, opts.TokenSource, docusignCfg.AccountId,
 			docusignCfg.IncludeSigningGroups, includeClm, docusignCfg.ClmBaseUrl,
 			skipPermissionProfileResourceType, includeWorkflowQueues, includeClmMembers, includeClmRoles,
+			clmFolderIDs,
 		)
 		if err != nil {
 			l.Error("error creating connector with token source", zap.Error(err))
@@ -292,6 +302,7 @@ func New(ctx context.Context, docusignCfg *cfg.Docusign, opts *cli.ConnectorOpts
 			includeWorkflowQueues,
 			includeClmMembers,
 			includeClmRoles,
+			clmFolderIDs,
 		)
 		if err != nil {
 			l.Error("error creating connector", zap.Error(err))

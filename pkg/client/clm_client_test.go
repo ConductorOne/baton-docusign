@@ -158,6 +158,27 @@ func TestListChildFolders_LeafHasNoChildren(t *testing.T) {
 	}
 }
 
+// An empty page short of Total must fail the sync: ending the list would drop the remaining folders.
+func TestListChildFolders_EmptyPageBeforeTotalFails(t *testing.T) {
+	srv, clmClient := clmtest.NewServer(t)
+	srv.SeedFolderTree() // folder-agreements has 150 direct children
+	srv.SetChildFoldersEmptyFrom("folder-agreements", 100)
+	ctx := context.Background()
+
+	folders, next, _, err := clmClient.ListChildFolders(ctx, "folder-agreements", client.PageOptions{PageSize: 100})
+	if err != nil {
+		t.Fatalf("ListChildFolders first page: %v", err)
+	}
+	if len(folders) != 100 || next == "" {
+		t.Fatalf("expected 100 folders and a next token, got %d folders (next %q)", len(folders), next)
+	}
+
+	_, _, _, err = clmClient.ListChildFolders(ctx, "folder-agreements", client.PageOptions{PageSize: 100, PageToken: next})
+	if err == nil || !strings.Contains(err.Error(), "folder-agreements") || !strings.Contains(err.Error(), "offset 100 of 150") {
+		t.Fatalf("expected an error naming the folder, the offset and the total, got %v", err)
+	}
+}
+
 // A 404 fails the sync whatever its ErrorCode, 104 (Not Found) and 109 (Folder Not Found) included.
 func TestListChildFolders_NotFoundIsPermissionDenied(t *testing.T) {
 	for _, errorCode := range []int{103, 104, 109} {
