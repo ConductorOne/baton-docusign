@@ -204,8 +204,10 @@ folder's explicit security; access inherited from a parent folder does not appea
 The optional `--docusign-clm-folder-ids` flag (`BATON_DOCUSIGN_CLM_FOLDER_IDS`, comma-separated; **CLM Folder IDs** in C1)
 limits this. Empty, the default, syncs every CLM folder as described above. When set, only the listed
 folders sync, without their parent folders or subfolders, and C1 removes any other CLM folder it synced before.
+If that is a large share of the synced folders, C1 holds the whole sync until an admin confirms the change.
 The flag only applies when the `clm_folder` resource type is enabled for sync.
-Each ID is the last segment of the folder's CLM API `Href`. The listed folders take one CLM API call each
+Each ID is the last segment of the folder's CLM API `Href`, returned by `GET /v2/{accountId}/folders/type?systemFolder=root`
+(or `home`, `other sources`, `salesforce`) and, for the folders inside another one, `GET /v2/{accountId}/folders/{folderId}/folders`. The listed folders take one CLM API call each
 during the sync, plus one for a folder whose security doesn't come back with it. If a listed folder can't
 be read, for example because it was deleted or its ID is mistyped, the whole sync fails until you fix or remove that ID.
 

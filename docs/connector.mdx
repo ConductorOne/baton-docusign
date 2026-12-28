@@ -148,7 +148,18 @@ To complete this task, you'll need the **Connector Administrator** or **Super Ad
   **Optional.** Click to **Sync signing groups**, if your account has the feature enabled and you'd like to sync them.
   </Step>
   <Step>
-  **Optional.** To sync only some CLM folders, enter their IDs (the last segment of each folder's CLM API `Href`) in **CLM Folder IDs**. Only those folders sync, without their subfolders, and C1 removes any other CLM folder it synced before. If a listed folder can't be read, for example because it was deleted or its ID is mistyped, the whole sync fails until you fix or remove that ID. Leave it empty to sync every CLM folder. This setting only applies when the CLM folder resource type is enabled in your sync configuration.
+  **Optional.** To sync only some CLM folders, enter their IDs in **CLM Folder IDs**. Leave it empty to sync every CLM folder, which can take hours on an account with many folders. This setting only applies when the CLM folder resource type is enabled in your sync configuration.
+
+  To find a folder's ID, call the CLM API. Each folder in the response has a `Name` and an `Href`, the folder's URL in the API. The ID is the last part of that URL. For example, if the `Href` is `https://<CLM API host>/v2/<account ID>/folders/11111111-2222-3333-4444-555555555555`, enter only `11111111-2222-3333-4444-555555555555`. Use one of these requests:
+
+  - `GET /v2/{accountId}/folders/type?systemFolder=root` returns the root folder. `systemFolder` also accepts `home`, `other sources` and `salesforce`, if the account has those folders.
+  - `GET /v2/{accountId}/folders/{folderId}/folders` returns the folders directly inside a folder.
+
+  When you set folder IDs:
+
+  - Only those folders sync, without their parent folders or subfolders.
+  - C1 removes any other CLM folder it synced before. If that is a large share of the synced folders, C1 holds the whole sync, including non-CLM data, until you click **Confirm changes** on the app's page.
+  - If a listed folder can't be read, for example because it was deleted or its ID is mistyped, the whole sync fails until you fix or remove that ID.
   </Step>
   <Step>
   **Optional.** If your organization has multiple DocuSign accounts under the same tenant, enter the **API Account ID** (UUID) of the account you want to sync. Leave blank to use your default account. To sync multiple accounts, create a separate connector for each one.

@@ -1451,7 +1451,7 @@
             "limit": "pageSortParams.limit"
           },
           "nextOffsetFrom": "requested offset + number of items returned",
-          "terminatesWhen": "no items returned, or offset + items >= Total when Total > 0, or a short page with an empty Next while Total does not indicate more; Next is only tested for non-empty, never followed"
+          "terminatesWhen": "no items returned while Total does not exceed the offset (an empty page before Total is an error), or offset + items >= Total when Total > 0, or a short page with an empty Next while Total does not indicate more; Next is only tested for non-empty, never followed"
         },
         "x-source": {
           "accessed": "2026-11-30",
