@@ -148,12 +148,12 @@ To complete this task, you'll need the **Connector Administrator** or **Super Ad
   **Optional.** Click to **Sync signing groups**, if your account has the feature enabled and you'd like to sync them.
   </Step>
   <Step>
-  **Optional.** To sync only some CLM folders, enter their IDs in **CLM Folder IDs**. Leave it empty to sync every CLM folder, which can take hours on an account with many folders. This setting only applies when the CLM folder resource type is enabled in your sync configuration.
+  **Optional.** To sync only some CLM folders, enter their IDs in **CLM Folder IDs**, one at a time: type an ID, press **Enter**, then type the next one. Don't separate them with commas. Leave it empty to sync every CLM folder, which can take hours on an account with many folders. This setting only applies when the CLM folder resource type is enabled in your sync configuration.
 
   To find a folder's ID, call the CLM API. Each folder in the response has a `Name` and an `Href`, the folder's URL in the API. The ID is the last part of that URL. For example, if the `Href` is `https://<CLM API host>/v2/<account ID>/folders/11111111-2222-3333-4444-555555555555`, enter only `11111111-2222-3333-4444-555555555555`. Use one of these requests:
 
   - `GET /v2/{accountId}/folders/type?systemFolder=root` returns the root folder. `systemFolder` also accepts `home`, `other sources` and `salesforce`, if the account has those folders.
-  - `GET /v2/{accountId}/folders/{folderId}/folders` returns the folders directly inside a folder.
+  - `GET /v2/{accountId}/folders/{folderId}/folders` returns the folders directly inside a folder, one page at a time. Add `?pageSortParams.limit=100` to get up to 100, and `&pageSortParams.offset=100` for the next 100.
 
   When you set folder IDs:
 

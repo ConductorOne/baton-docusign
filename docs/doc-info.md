@@ -76,7 +76,7 @@
    --refresh-token     OAuth 2.0 Refresh Token
    --demo             Set to true for demo, false for production (default: true)
    --include-signing-groups  Enable syncing of signing groups (optional)
-   --docusign-clm-folder-ids  Sync only these CLM folders, without their subfolders (optional)
+   --docusign-clm-folder-ids  Comma-separated IDs. Sync only these CLM folders, without their subfolders (optional)
    ```
 
 2. **For each item in the list above:**

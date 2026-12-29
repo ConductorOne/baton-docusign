@@ -14,12 +14,12 @@ import (
 // returned it: {"Error":{"UserMessage":...,"DeveloperMessage":...,"ErrorCode":...}}.
 func TestClmErrorResponse_Message(t *testing.T) {
 	t.Run("parses a real CLM error envelope", func(t *testing.T) {
-		body := `{"Error":{"HttpStatusCode":401,"UserMessage":"Access Denied","DeveloperMessage":"Access Denied","ErrorCode":103,"ReferenceId":"4c2e455a-9d5e-42c8-8328-cf25bfec684f"}}`
+		body := `{"Error":{"HttpStatusCode":401,"UserMessage":"Access Denied","DeveloperMessage":"Access Denied","ErrorCode":103,"ReferenceId":"11111111-2222-3333-4444-555555555555"}}`
 		var e ClmErrorResponse
 		if err := json.Unmarshal([]byte(body), &e); err != nil {
 			t.Fatalf("Unmarshal: %v", err)
 		}
-		if want := "CLM API error 103: Access Denied [ReferenceId 4c2e455a-9d5e-42c8-8328-cf25bfec684f]"; e.Message() != want {
+		if want := "CLM API error 103: Access Denied [ReferenceId 11111111-2222-3333-4444-555555555555]"; e.Message() != want {
 			t.Errorf("Message() = %q, want %q", e.Message(), want)
 		}
 	})

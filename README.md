@@ -201,8 +201,8 @@ home, other sources and salesforce system folders, if the account has them, and 
 below them. Folders in CLM's Trash folder are not filtered out. Folder grants come from each
 folder's explicit security; access inherited from a parent folder does not appear as a grant.
 
-The optional `--docusign-clm-folder-ids` flag (`BATON_DOCUSIGN_CLM_FOLDER_IDS`, comma-separated; **CLM Folder IDs** in C1)
-limits this. Empty, the default, syncs every CLM folder as described above. When set, only the listed
+The optional `--docusign-clm-folder-ids` flag (or `BATON_DOCUSIGN_CLM_FOLDER_IDS`) limits this. Separate the IDs with
+commas. In C1, use the **CLM Folder IDs** field instead and press Enter after each ID, without commas. Empty, the default, syncs every CLM folder as described above. When set, only the listed
 folders sync, without their parent folders or subfolders, and C1 removes any other CLM folder it synced before.
 If that is a large share of the synced folders, C1 holds the whole sync until an admin confirms the change.
 The flag only applies when the `clm_folder` resource type is enabled for sync.
