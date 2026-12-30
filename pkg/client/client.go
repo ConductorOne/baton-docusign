@@ -137,6 +137,7 @@ func New(
 	} else {
 		tokenSource = getTokenSource(ctx, isDemo, clientID, clientSecret, redirectURI, refreshToken, includeClm)
 	}
+	tokenSource = uhttp.NewClassifyingTokenSource(tokenSource)
 	baseClient := oauth2.NewClient(ctx, tokenSource)
 
 	return &Client{
@@ -211,6 +212,7 @@ func (c *Client) RequestRefreshToken(ctx context.Context, clientID, clientSecret
 // field doc — used by the service-mode path (NewWithTokenSource), where DocuSign auth is
 // handled by ConductorOne's managed OAuth app rather than a local refresh token.
 func NewClient(ctx context.Context, isDemo bool, tokenSource oauth2.TokenSource, configAccountId, clmBaseURLOverride string, httpClient ...*uhttp.BaseHttpClient) *Client {
+	tokenSource = uhttp.NewClassifyingTokenSource(tokenSource)
 	var wrapper *uhttp.BaseHttpClient
 	if len(httpClient) > 0 {
 		wrapper = httpClient[0]

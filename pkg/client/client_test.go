@@ -13,6 +13,8 @@ import (
 
 	"github.com/conductorone/baton-sdk/pkg/uhttp"
 	"golang.org/x/oauth2"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // rewriteTransport rewrites all outgoing request URLs to the given target host.
@@ -347,4 +349,41 @@ func TestGetPermissionProfiles_CachingSplitByCaller(t *testing.T) {
 			t.Errorf("expected 2 real requests across 2 GetPermissionProfilesFresh calls (no caching), got %d", got)
 		}
 	})
+}
+
+func TestInvalidGrant(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+	}))
+	defer server.Close()
+	target, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.WithValue(t.Context(), oauth2.HTTPClient, &http.Client{
+		Transport: &rewriteTransport{target: target, base: http.DefaultTransport},
+	})
+	c, err := New(ctx, false, "id", "secret", "", "refresh", "", true, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := getTokenSource(ctx, false, "id", "secret", "", "refresh", true)
+	for name, cl := range map[string]*Client{
+		"refresh token":   c,
+		"injected source": NewClient(ctx, false, source, "", ""),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := cl.EnsureReady(ctx); status.Code(err) != codes.Unauthenticated {
+				t.Errorf("eSignature: got %v, want Unauthenticated", err)
+			}
+			if err := cl.ensureClmInitialized(ctx); status.Code(err) != codes.Unauthenticated {
+				t.Errorf("CLM discovery: got %v, want Unauthenticated", err)
+			}
+			if _, err := cl.doClmRequest(ctx, http.MethodGet, target, nil, nil); status.Code(err) != codes.Unauthenticated {
+				t.Errorf("CLM request: got %v, want Unauthenticated", err)
+			}
+		})
+	}
 }
