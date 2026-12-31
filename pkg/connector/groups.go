@@ -41,7 +41,7 @@ func (g *groupBuilder) List(ctx context.Context, _ *v2.ResourceId, attr rs.SyncO
 		PageToken: pageToken,
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("baton-docusign: listing groups: %w", err)
 	}
 
 	for _, annon := range newAnnos {
@@ -94,7 +94,7 @@ func (g *groupBuilder) Grants(ctx context.Context, groupResource *v2.Resource, a
 		PageToken: pageToken,
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get group users for %s: %w", groupResource.Id.Resource, err)
+		return nil, nil, fmt.Errorf("baton-docusign: failed to get group users for %s: %w", groupResource.Id.Resource, err)
 	}
 	grants := make([]*v2.Grant, 0, len(groupUsers))
 	for _, user := range groupUsers {
@@ -131,7 +131,7 @@ func (g *groupBuilder) Grants(ctx context.Context, groupResource *v2.Resource, a
 // Grant adds a user to a group by calling the UpdateGroupUsers API.
 func (g *groupBuilder) Grant(ctx context.Context, principal *v2.Resource, entitlement *v2.Entitlement) ([]*v2.Grant, annotations.Annotations, error) {
 	if principal.Id.ResourceType != userResourceType.Id {
-		return nil, nil, fmt.Errorf("invalid principal type: expected %s, got %s", userResourceType.Id, principal.Id.ResourceType)
+		return nil, nil, fmt.Errorf("baton-docusign: invalid principal type: expected %s, got %s", userResourceType.Id, principal.Id.ResourceType)
 	}
 
 	groupID := entitlement.Resource.Id.Resource
@@ -139,7 +139,7 @@ func (g *groupBuilder) Grant(ctx context.Context, principal *v2.Resource, entitl
 
 	_, annos, err := g.client.UpdateGroupUsers(ctx, groupID, buildGroupUsersRequest(userID))
 	if err != nil {
-		return nil, annos, fmt.Errorf("failed to grant group membership: %w", err)
+		return nil, annos, fmt.Errorf("baton-docusign: failed to grant group membership: %w", err)
 	}
 
 	return nil, annos, nil
@@ -152,7 +152,7 @@ func (g *groupBuilder) Revoke(ctx context.Context, grantObj *v2.Grant) (annotati
 
 	_, annos, err := g.client.DeleteGroupUsers(ctx, groupID, buildGroupUsersRequest(userID))
 	if err != nil {
-		return annos, fmt.Errorf("failed to remove user %s from group %s: %w", userID, groupID, err)
+		return annos, fmt.Errorf("baton-docusign: failed to remove user %s from group %s: %w", userID, groupID, err)
 	}
 
 	return annos, nil

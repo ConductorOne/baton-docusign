@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/conductorone/baton-sdk/pkg/uhttp"
 	"golang.org/x/oauth2"
 )
 
@@ -72,7 +73,7 @@ func getTokenSource(ctx context.Context, isDemo bool, clientID, clientSecret, re
 		RefreshToken: refreshToken,
 		Expiry:       time.Now().Add(-time.Second),
 	}
-	return oauth2.ReuseTokenSource(tok, cfg.TokenSource(ctx, tok))
+	return uhttp.NewClassifyingTokenSource(oauth2.ReuseTokenSource(tok, cfg.TokenSource(ctx, tok)))
 }
 
 // NewOAuth2Docusign initializes a new OAuth2Docusign helper with client credentials.

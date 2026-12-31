@@ -70,6 +70,13 @@ var (
 		field.WithDefaultValue(false),
 	)
 
+	ClmFolderIDsField = field.StringSliceField(
+		"docusign-clm-folder-ids",
+		field.WithDisplayName("CLM Folder IDs"),
+		field.WithDescription("Sync only these CLM folders, without their subfolders. Each ID is the last segment of the folder's CLM API Href. "+
+			"Leave empty to sync every CLM folder. Only applies when CLM folders are enabled for sync."),
+	)
+
 	// ClmBaseURLField is ops-only and for testing: it lets ConductorOne's own
 	// deployment/support tooling point the connector at a local CLM mock (see
 	// cmd/test-server) when the authenticated account has no CLM subscription of its
@@ -119,6 +126,7 @@ var (
 		ConfigureField,
 		AccountIdField,
 		IncludeSigningGroupsField,
+		ClmFolderIDsField,
 		ClmBaseURLField,
 		BaseURLField,
 		Oauth2TokenField,
@@ -141,14 +149,14 @@ var (
 			DisplayName: "OAuth Authentication",
 			HelpText:    "Authenticate using ConductorOne's managed DocuSign OAuth app (production environment).",
 			Default:     true,
-			Fields:      []field.SchemaField{Oauth2TokenField, AccountIdField, IncludeSigningGroupsField},
+			Fields:      []field.SchemaField{Oauth2TokenField, AccountIdField, IncludeSigningGroupsField, ClmFolderIDsField},
 		},
 		{
 			Name:        "demo",
 			DisplayName: "Custom App (Demo Environment)",
 			HelpText: "Authenticate using your own DocuSign developer app against DocuSign's demo environment. " +
 				"Provide your app's Client ID and Client Secret, then click the OAuth button to authorize.",
-			Fields: []field.SchemaField{ClientIdField, ClientSecretField, Oauth2TokenField, AccountIdField, IncludeSigningGroupsField},
+			Fields: []field.SchemaField{ClientIdField, ClientSecretField, Oauth2TokenField, AccountIdField, IncludeSigningGroupsField, ClmFolderIDsField},
 		},
 	}
 )

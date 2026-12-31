@@ -296,7 +296,7 @@ func (b *userBuilder) List(
 		PageToken: pageToken,
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("baton-docusign: listing users: %w", err)
 	}
 
 	for _, user := range users {
@@ -351,7 +351,7 @@ func (b *userBuilder) Grants(ctx context.Context, resource *v2.Resource, attrs r
 
 	userDetail, annotation, err := b.client.GetUserDetails(ctx, userID.Resource)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to fetch details for %s: %w", userID.Resource, err)
+		return nil, nil, fmt.Errorf("baton-docusign: failed to fetch details for %s: %w", userID.Resource, err)
 	}
 
 	var annos annotations.Annotations
@@ -449,7 +449,7 @@ func (b *userBuilder) tryFastPathGrant(ctx context.Context, resource *v2.Resourc
 			// %w preserves the gRPC status (codes.Unavailable + RateLimitDescription)
 			// through errors.As, which status.Code/status.FromError already rely on (see
 			// reclassifyRateLimitError's identical use of errors.Join for the same reason).
-			return nil, nil, fmt.Errorf("failed to resolve permission profile for user %s: %w", userID.Resource, err), true
+			return nil, nil, fmt.Errorf("baton-docusign: failed to resolve permission profile for user %s: %w", userID.Resource, err), true
 		}
 		ctxzap.Extract(ctx).Debug("baton-docusign: GetPermissionProfiles failed, falling back to per-user GetUserDetails for this Grants call",
 			zap.String("user_id", userID.Resource), zap.Error(err))
@@ -489,12 +489,12 @@ func (b *userBuilder) CreateAccount(
 
 	email, ok := pMap[profileFieldEmail].(string)
 	if !ok || email == "" {
-		return nil, nil, nil, fmt.Errorf("email is required")
+		return nil, nil, nil, fmt.Errorf("baton-docusign: email is required")
 	}
 
 	username, ok := pMap[profileFieldUsername].(string)
 	if !ok || username == "" {
-		return nil, nil, nil, fmt.Errorf("username is required")
+		return nil, nil, nil, fmt.Errorf("baton-docusign: username is required")
 	}
 
 	usersRequest := client.CreateUsersRequest{
@@ -506,10 +506,10 @@ func (b *userBuilder) CreateAccount(
 
 	createdUsers, annotation, err := b.client.CreateUsers(ctx, usersRequest)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, fmt.Errorf("baton-docusign: failed to create user: %w", err)
 	}
 	if len(createdUsers.NewUsers) == 0 {
-		return nil, nil, nil, fmt.Errorf("no user returned from API")
+		return nil, nil, nil, fmt.Errorf("baton-docusign: no user returned from API")
 	}
 
 	for _, annon := range annotation {
@@ -518,7 +518,7 @@ func (b *userBuilder) CreateAccount(
 
 	created := createdUsers.NewUsers[0]
 	if created.ErrorDetails != nil {
-		return nil, nil, nil, fmt.Errorf("failed to create user: %s - %s",
+		return nil, nil, nil, fmt.Errorf("baton-docusign: failed to create user: %s - %s",
 			created.ErrorDetails.ErrorCode, created.ErrorDetails.Message)
 	}
 
@@ -540,7 +540,7 @@ func (b *userBuilder) CreateAccount(
 // Delete implements account deprovisioning for users.
 func (b *userBuilder) Delete(ctx context.Context, resourceId *v2.ResourceId) (annotations.Annotations, error) {
 	if resourceId.ResourceType != userResourceType.Id {
-		return nil, fmt.Errorf("invalid resource type: expected %s, got %s", userResourceType.Id, resourceId.ResourceType)
+		return nil, fmt.Errorf("baton-docusign: invalid resource type: expected %s, got %s", userResourceType.Id, resourceId.ResourceType)
 	}
 
 	userId := resourceId.Resource
@@ -552,17 +552,17 @@ func (b *userBuilder) Delete(ctx context.Context, resourceId *v2.ResourceId) (an
 
 	response, annotation, err := b.client.DeleteUsers(ctx, deleteRequest)
 	if err != nil {
-		return annotation, fmt.Errorf("error deleting user: %w", err)
+		return annotation, fmt.Errorf("baton-docusign: error deleting user: %w", err)
 	}
 
 	if response == nil {
-		return annotation, fmt.Errorf("unexpected nil response when deleting user %s", userId)
+		return annotation, fmt.Errorf("baton-docusign: unexpected nil response when deleting user %s", userId)
 	}
 
 	if len(response.Users) > 0 {
 		deletedUser := response.Users[0]
 		if deletedUser.ErrorDetails != nil {
-			return annotation, fmt.Errorf("failed to delete user %s: %s - %s",
+			return annotation, fmt.Errorf("baton-docusign: failed to delete user %s: %s - %s",
 				userId, deletedUser.ErrorDetails.ErrorCode, deletedUser.ErrorDetails.Message)
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/conductorone/baton-docusign/pkg/client"
 	v2 "github.com/conductorone/baton-sdk/pb/c1/connector/v2"
@@ -28,6 +29,9 @@ const (
 	clmFolderPrincipalKindRole  = "role"
 	clmFolderPrincipalKindUser  = "user"
 )
+
+// clmFolderSecuritySessionPrefix namespaces the session keys holding each folder's security, written by List and read by Grants.
+const clmFolderSecuritySessionPrefix = "clm-folder-security"
 
 // The 5 grantable Baton entitlement slugs for CLM folder security, in ascending order
 // of access.
@@ -66,50 +70,156 @@ type clmFolderBuilder struct {
 	client       *client.Client
 	// includeRoles reports whether clm_role is synced; role entries outside client.ClmRoles resolve only to the roles its List recorded.
 	includeRoles bool
+	// folderIDs, when set, are the only folders List returns; sorted and without duplicates.
+	folderIDs []string
 }
 
 func (f *clmFolderBuilder) ResourceType(_ context.Context) *v2.ResourceType {
 	return clmFolderResourceType
 }
 
-// List discovers folders via Search — CLM's Folders object has no flat list-all
-// endpoint, unlike Groups/Members/PermissionSets.
-func (f *clmFolderBuilder) List(ctx context.Context, _ *v2.ResourceId, attr rs.SyncOpAttrs) ([]*v2.Resource, *rs.SyncOpResults, error) {
-	var resources []*v2.Resource
+// clmSystemFolderTypes are the system folder types that can sit outside the root folder's tree.
+var clmSystemFolderTypes = []string{"home", "other sources", "salesforce"}
 
-	bag, pageToken, err := parsePageToken(attr.PageToken.Token, &v2.ResourceId{ResourceType: clmFolderResourceType.Id})
-	if err != nil {
-		return nil, nil, err
+// List returns the configured folders, or else the root and system folders, on the unparented
+// call and a folder's direct children otherwise.
+func (f *clmFolderBuilder) List(ctx context.Context, parentResourceID *v2.ResourceId, attr rs.SyncOpAttrs) ([]*v2.Resource, *rs.SyncOpResults, error) {
+	if parentResourceID == nil && len(f.folderIDs) > 0 {
+		return f.listConfiguredFolder(ctx, attr)
 	}
 
-	folders, nextPageToken, annos, err := f.client.SearchFolders(ctx, client.PageOptions{
-		PageSize:  attr.PageToken.Size,
-		PageToken: pageToken,
-	})
-	if err != nil {
-		return nil, nil, err
+	if parentResourceID == nil {
+		rootFolder, annos, err := f.client.GetRootFolder(ctx)
+		if err != nil {
+			return nil, nil, fmt.Errorf("baton-docusign: listing CLM folders: %w", err)
+		}
+		rootResource, err := parseIntoClmFolderResource(rootFolder, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		topLevelResources := []*v2.Resource{rootResource}
+		emittedFolderIDs := map[string]bool{rootResource.Id.Resource: true}
+		for _, systemFolderType := range clmSystemFolderTypes {
+			systemFolder, systemFolderAnnos, err := f.client.FindSystemFolder(ctx, systemFolderType)
+			if err != nil {
+				return nil, nil, fmt.Errorf("baton-docusign: listing CLM folders: %w", err)
+			}
+			if systemFolder == nil {
+				logClmSystemFolderNotPresent(ctx, systemFolderType)
+				continue
+			}
+			annos = systemFolderAnnos
+			// Emitted with its real parent, so it syncs even if the walk never reaches that parent,
+			// and a walk that does reach it emits the same parent.
+			var systemFolderParentID *v2.ResourceId
+			if systemFolder.ParentFolder != nil {
+				systemFolderParentID = &v2.ResourceId{ResourceType: clmFolderResourceType.Id, Resource: clmIDFromHref(systemFolder.ParentFolder.Href)}
+			}
+			systemFolderResource, err := parseIntoClmFolderResource(systemFolder, systemFolderParentID)
+			if err != nil {
+				return nil, nil, err
+			}
+			if emittedFolderIDs[systemFolderResource.Id.Resource] {
+				continue
+			}
+			emittedFolderIDs[systemFolderResource.Id.Resource] = true
+			topLevelResources = append(topLevelResources, systemFolderResource)
+		}
+		return topLevelResources, &rs.SyncOpResults{Annotations: annos}, nil
 	}
 
+	var (
+		folders            []*client.ClmFolder
+		nextPageToken      string
+		annos              annotations.Annotations
+		subfoldersComplete bool
+		err                error
+	)
+	if attr.PageToken.Token == "" {
+		var parentFolder *client.ClmFolder
+		parentFolder, subfoldersComplete, annos, err = f.client.GetFolderWithSubfolders(ctx, parentResourceID.Resource)
+		if err != nil {
+			return nil, nil, fmt.Errorf("baton-docusign: listing CLM folders: %w", err)
+		}
+		// Stored when the read returned it, so Grants doesn't read the folder again; otherwise Grants reads it.
+		if parentFolder.Security != nil {
+			err = session.SetManyJSON(ctx, attr.Session, map[string]client.ClmFolderSecurity{parentResourceID.Resource: *parentFolder.Security}, sessions.WithPrefix(clmFolderSecuritySessionPrefix))
+			if err != nil {
+				return nil, nil, fmt.Errorf("baton-docusign: storing security for CLM folder %s in the session store: %w", parentResourceID.Resource, err)
+			}
+		}
+		if subfoldersComplete {
+			folders = parentFolder.Folders.Items
+		} else {
+			ctxzap.Extract(ctx).Debug("baton-docusign: CLM folder read didn't return all its subfolders, listing them",
+				zap.String("folder_id", parentResourceID.Resource),
+				zap.Bool("items_present", parentFolder.Folders.Items != nil),
+				zap.Int("items", len(parentFolder.Folders.Items)),
+				zap.Int("total", parentFolder.Folders.Total),
+				zap.Bool("has_next", parentFolder.Folders.Next != ""),
+			)
+		}
+	}
+	if !subfoldersComplete {
+		folders, nextPageToken, annos, err = f.client.ListChildFolders(ctx, parentResourceID.Resource, client.PageOptions{
+			PageSize:  attr.PageToken.Size,
+			PageToken: attr.PageToken.Token,
+		})
+		if err != nil {
+			return nil, nil, fmt.Errorf("baton-docusign: listing CLM folders: %w", err)
+		}
+	}
+
+	resources := make([]*v2.Resource, 0, len(folders))
 	for _, folder := range folders {
-		folderResource, err := parseIntoClmFolderResource(&folder)
+		folderResource, err := parseIntoClmFolderResource(folder, parentResourceID)
 		if err != nil {
 			return nil, nil, err
 		}
 		resources = append(resources, folderResource)
 	}
 
-	var outToken string
-	if nextPageToken != "" {
-		outToken, err = bag.NextToken(nextPageToken)
+	return resources, &rs.SyncOpResults{
+		Annotations:   annos,
+		NextPageToken: nextPageToken,
+	}, nil
+}
+
+// listConfiguredFolder returns one configured folder per page, without its subfolders. The page
+// token is the last folder ID read.
+func (f *clmFolderBuilder) listConfiguredFolder(ctx context.Context, attr rs.SyncOpAttrs) ([]*v2.Resource, *rs.SyncOpResults, error) {
+	folderIndex, alreadyRead := slices.BinarySearch(f.folderIDs, attr.PageToken.Token)
+	if alreadyRead {
+		folderIndex++
+	}
+	if folderIndex == len(f.folderIDs) {
+		return nil, &rs.SyncOpResults{}, nil
+	}
+
+	folderID := f.folderIDs[folderIndex]
+	folder, annos, err := f.client.GetFolder(ctx, folderID, "Security")
+	if err != nil {
+		return nil, nil, fmt.Errorf("baton-docusign: listing CLM folder %s from docusign-clm-folder-ids: %w", folderID, err)
+	}
+	// No ChildResourceType annotation, so the SDK never lists its subfolders.
+	folderResource, err := rs.NewResource(folder.Name, clmFolderResourceType, clmIDFromHref(folder.Href))
+	if err != nil {
+		return nil, nil, fmt.Errorf("baton-docusign: failed to build CLM folder resource: %w", err)
+	}
+	// Stored when the read returned it, so Grants doesn't read the folder again.
+	if folder.Security != nil {
+		err = session.SetManyJSON(ctx, attr.Session, map[string]client.ClmFolderSecurity{folderResource.Id.Resource: *folder.Security}, sessions.WithPrefix(clmFolderSecuritySessionPrefix))
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, fmt.Errorf("baton-docusign: storing security for CLM folder %s in the session store: %w", folderID, err)
 		}
 	}
 
-	return resources, &rs.SyncOpResults{
-		Annotations:   annos,
-		NextPageToken: outToken,
-	}, nil
+	nextPageToken := ""
+	if folderIndex+1 < len(f.folderIDs) {
+		nextPageToken = folderID
+	}
+	return []*v2.Resource{folderResource}, &rs.SyncOpResults{NextPageToken: nextPageToken, Annotations: annos}, nil
 }
 
 // Entitlements returns nil — the SDK does not call this when StaticEntitlementSyncerV2
@@ -141,14 +251,26 @@ func (f *clmFolderBuilder) StaticEntitlements(_ context.Context, _ rs.SyncOpAttr
 // skipped, not approximated — see clmSlugForAccessType. Role entries are also skipped
 // when clm_role isn't synced, or when the role is neither shipped nor recorded by its List.
 func (f *clmFolderBuilder) Grants(ctx context.Context, folderResource *v2.Resource, attr rs.SyncOpAttrs) ([]*v2.Grant, *rs.SyncOpResults, error) {
-	folder, annos, err := f.client.GetFolder(ctx, folderResource.Id.Resource, "Security")
+	folderID := folderResource.Id.Resource
+	storedSecurity, err := session.GetManyJSON[client.ClmFolderSecurity](ctx, attr.Session, []string{folderID}, sessions.WithPrefix(clmFolderSecuritySessionPrefix))
 	if err != nil {
-		return nil, nil, fmt.Errorf("baton-docusign: getting security for CLM folder %s: %w", folderResource.Id.Resource, err)
+		return nil, nil, fmt.Errorf("baton-docusign: reading security for CLM folder %s from the session store: %w", folderID, err)
+	}
+	security, found := storedSecurity[folderID]
+	var annos annotations.Annotations
+	if !found {
+		// Nothing is stored when List's read returned no security or the release changed mid-sync.
+		ctxzap.Extract(ctx).Debug("baton-docusign: CLM folder security not stored by List, reading it", zap.String("folder_id", folderID))
+		folder, getAnnos, err := f.client.GetFolder(ctx, folderID, "Security")
+		if err != nil {
+			return nil, nil, fmt.Errorf("baton-docusign: getting security for CLM folder %s: %w", folderID, err)
+		}
+		security, annos = clmFolderSecurityOrEmpty(folder), getAnnos
 	}
 
 	var grants []*v2.Grant
 
-	for _, entry := range folder.Security.Groups {
+	for _, entry := range security.Groups {
 		slug, ok := clmSlugForAccessType(entry.AccessType)
 		if !ok {
 			logSkippedFolderSecurityEntry(ctx, clmFolderPrincipalKindGroup, entry.AccessType,
@@ -167,7 +289,7 @@ func (f *clmFolderBuilder) Grants(ctx context.Context, folderResource *v2.Resour
 
 	var roleNames []string
 	if f.includeRoles {
-		for _, entry := range folder.Security.Roles {
+		for _, entry := range security.Roles {
 			if _, ok := clmSlugForAccessType(entry.AccessType); ok && entry.Item != "" && !clmIsKnownRole(entry.Item) {
 				roleNames = append(roleNames, entry.Item)
 			}
@@ -181,7 +303,7 @@ func (f *clmFolderBuilder) Grants(ctx context.Context, folderResource *v2.Resour
 		return nil, nil, fmt.Errorf("baton-docusign: reading synced CLM roles for folder %s: %w", folderResource.Id.Resource, err)
 	}
 
-	for _, entry := range folder.Security.Roles {
+	for _, entry := range security.Roles {
 		slug, ok := clmSlugForAccessType(entry.AccessType)
 		if !ok {
 			logSkippedFolderSecurityEntry(ctx, clmFolderPrincipalKindRole, entry.AccessType,
@@ -203,7 +325,7 @@ func (f *clmFolderBuilder) Grants(ctx context.Context, folderResource *v2.Resour
 		grants = append(grants, grant.NewGrant(folderResource, slug, principalID, grantOpts...))
 	}
 
-	for _, entry := range folder.Security.Users {
+	for _, entry := range security.Users {
 		slug, ok := clmSlugForAccessType(entry.AccessType)
 		if !ok {
 			logSkippedFolderSecurityEntry(ctx, clmFolderPrincipalKindUser, entry.AccessType,
@@ -244,8 +366,7 @@ func logSkippedFolderSecurityEntry(ctx context.Context, kind, accessType string,
 // only the one entry belonging to this principal (in whichever of Groups/Roles/Users
 // it belongs to), and sends the complete state back — see clmFolderSecurityToWrite and
 // PatchFolderSecurity's doc for why sending only the changed entry isn't safe. Uses
-// GetFolderFresh, not GetFolder, since this must see the result of any write that just
-// happened.
+// GetFolderFresh, which keeps a 404 as NotFound.
 func (f *clmFolderBuilder) Grant(ctx context.Context, principal *v2.Resource, ent *v2.Entitlement) ([]*v2.Grant, annotations.Annotations, error) {
 	accessType, ok := clmAccessTypeForSlug(ent.Slug)
 	if !ok {
@@ -273,7 +394,7 @@ func (f *clmFolderBuilder) Grant(ctx context.Context, principal *v2.Resource, en
 	if err != nil {
 		return nil, getAnnos, fmt.Errorf("baton-docusign: getting security for CLM folder %s: %w", folderID, err)
 	}
-	write := clmFolderSecurityToWrite(folder.Security)
+	write := clmFolderSecurityToWrite(clmFolderSecurityOrEmpty(folder))
 
 	switch principal.Id.ResourceType {
 	case clmGroupResourceType.Id:
@@ -339,10 +460,17 @@ func (f *clmFolderBuilder) Grant(ctx context.Context, principal *v2.Resource, en
 	return nil, patchAnnos, nil
 }
 
-// clmFolderSecurityToWrite converts a folder's read-side security state (paginated
-// per-collection, see ClmFolderSecurity) into the plain-list shape Grant/Revoke send
-// back to PatchFolderSecurity, taking a defensive copy of each collection so callers
-// can mutate the result without aliasing the original read.
+// clmFolderSecurityOrEmpty returns the folder's security, or no entries when the response didn't include it.
+func clmFolderSecurityOrEmpty(folder *client.ClmFolder) client.ClmFolderSecurity {
+	if folder.Security == nil {
+		return client.ClmFolderSecurity{}
+	}
+	return *folder.Security
+}
+
+// clmFolderSecurityToWrite converts a folder's read-side security (see ClmFolderSecurity)
+// into the shape Grant/Revoke send back to PatchFolderSecurity, taking a defensive copy of
+// each collection so callers can mutate the result without aliasing the original read.
 func clmFolderSecurityToWrite(sec client.ClmFolderSecurity) client.ClmFolderSecurityWrite {
 	groups := make([]client.ClmGroupSecurityEntry, len(sec.Groups))
 	copy(groups, sec.Groups)
@@ -414,7 +542,7 @@ func (f *clmFolderBuilder) Revoke(ctx context.Context, grantObj *v2.Grant) (anno
 	if err != nil {
 		return getAnnos, fmt.Errorf("baton-docusign: getting security for CLM folder %s: %w", folderID, err)
 	}
-	write := clmFolderSecurityToWrite(folder.Security)
+	write := clmFolderSecurityToWrite(clmFolderSecurityOrEmpty(folder))
 
 	switch principal.Id.ResourceType {
 	case clmGroupResourceType.Id:
@@ -453,20 +581,39 @@ func (f *clmFolderBuilder) Revoke(ctx context.Context, grantObj *v2.Grant) (anno
 	return patchAnnos, nil
 }
 
-func newClmFolderBuilder(c *client.Client, includeRoles bool) *clmFolderBuilder {
+// normalizeClmFolderIDs trims, sorts and dedupes the IDs; listConfiguredFolder's page token depends on that order.
+func normalizeClmFolderIDs(folderIDs []string) []string {
+	var normalized []string
+	for _, folderID := range folderIDs {
+		if trimmed := strings.TrimSpace(folderID); trimmed != "" {
+			normalized = append(normalized, trimmed)
+		}
+	}
+	slices.Sort(normalized)
+	return slices.Compact(normalized)
+}
+
+func newClmFolderBuilder(c *client.Client, includeRoles bool, folderIDs []string) *clmFolderBuilder {
 	return &clmFolderBuilder{
 		resourceType: clmFolderResourceType,
 		client:       c,
 		includeRoles: includeRoles,
+		folderIDs:    normalizeClmFolderIDs(folderIDs),
 	}
 }
 
-func parseIntoClmFolderResource(folder *client.ClmFolder) (*v2.Resource, error) {
-	return rs.NewResource(
+func parseIntoClmFolderResource(folder *client.ClmFolder, parentResourceID *v2.ResourceId) (*v2.Resource, error) {
+	folderResource, err := rs.NewResource(
 		folder.Name,
 		clmFolderResourceType,
 		clmIDFromHref(folder.Href),
+		rs.WithParentResourceID(parentResourceID),
+		rs.WithAnnotation(&v2.ChildResourceType{ResourceTypeId: clmFolderResourceType.Id}),
 	)
+	if err != nil {
+		return nil, fmt.Errorf("baton-docusign: failed to build CLM folder resource: %w", err)
+	}
+	return folderResource, nil
 }
 
 // clmAccessTypeForSlug maps a static entitlement slug back to its CLM AccessType.
@@ -481,9 +628,7 @@ func clmAccessTypeForSlug(slug string) (string, bool) {
 
 // clmSlugForAccessType determines which (if any) of the 5 static entitlement slugs an
 // AccessType value corresponds to. Every folder-security entry (Group, Role, or User)
-// carries AccessType directly — confirmed via DocuSign's own Folders.Patch reference
-// page that there is no separate granular-boolean-flags representation to fall back
-// to (an earlier version of this function assumed one; that assumption was wrong).
+// carries AccessType directly.
 func clmSlugForAccessType(accessType string) (string, bool) {
 	for _, fe := range clmFolderEntitlements {
 		if fe.accessType == accessType {

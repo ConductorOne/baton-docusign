@@ -4,17 +4,18 @@ package config
 import "reflect"
 
 type Docusign struct {
-	Demo                 bool   `mapstructure:"demo"`
-	DocusignClientId     string `mapstructure:"docusign-client-id"`
-	DocusignClientSecret string `mapstructure:"docusign-client-secret"`
-	RedirectUri          string `mapstructure:"redirect-uri"`
-	RefreshToken         string `mapstructure:"refresh-token"`
-	Configure            bool   `mapstructure:"configure"`
-	AccountId            string `mapstructure:"account-id"`
-	IncludeSigningGroups bool   `mapstructure:"include-signing-groups"`
-	ClmBaseUrl           string `mapstructure:"clm-base-url"`
-	BaseUrl              string `mapstructure:"base-url"`
-	Oauth2Token          string `mapstructure:"oauth2-token"`
+	Demo                 bool     `mapstructure:"demo"`
+	DocusignClientId     string   `mapstructure:"docusign-client-id"`
+	DocusignClientSecret string   `mapstructure:"docusign-client-secret"`
+	RedirectUri          string   `mapstructure:"redirect-uri"`
+	RefreshToken         string   `mapstructure:"refresh-token"`
+	Configure            bool     `mapstructure:"configure"`
+	AccountId            string   `mapstructure:"account-id"`
+	IncludeSigningGroups bool     `mapstructure:"include-signing-groups"`
+	DocusignClmFolderIds []string `mapstructure:"docusign-clm-folder-ids"`
+	ClmBaseUrl           string   `mapstructure:"clm-base-url"`
+	BaseUrl              string   `mapstructure:"base-url"`
+	Oauth2Token          string   `mapstructure:"oauth2-token"`
 }
 
 func (c *Docusign) findFieldByTag(tagValue string) (any, bool) {

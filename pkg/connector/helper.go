@@ -257,3 +257,9 @@ func logClmMemberHasNoWorkflowQueues(ctx context.Context, memberID string) {
 	ctxzap.Extract(ctx).Debug("baton-docusign: CLM returned Not Found (104) for member workflow queues, treating as none",
 		zap.String("member_id", memberID))
 }
+
+// logClmSystemFolderNotPresent Debug-logs a system folder type the account lacks (ErrorCode 108).
+func logClmSystemFolderNotPresent(ctx context.Context, systemFolderType string) {
+	ctxzap.Extract(ctx).Debug("baton-docusign: CLM system folder type not present",
+		zap.String("system_folder_type", systemFolderType))
+}

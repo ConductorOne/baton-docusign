@@ -128,6 +128,12 @@
       "boolField": {}
     },
     {
+      "name": "docusign-clm-folder-ids",
+      "displayName": "CLM Folder IDs",
+      "description": "Sync only these CLM folders, without their subfolders. Each ID is the last segment of the folder's CLM API Href. Leave empty to sync every CLM folder. Only applies when CLM folders are enabled for sync.",
+      "stringSliceField": {}
+    },
+    {
       "name": "oauth2-token",
       "displayName": "OAuth Authentication",
       "description": "OAuth 2.0 Authentication for DocuSign",
@@ -147,7 +153,8 @@
       "fields": [
         "oauth2-token",
         "account-id",
-        "include-signing-groups"
+        "include-signing-groups",
+        "docusign-clm-folder-ids"
       ],
       "default": true
     },
@@ -160,7 +167,8 @@
         "docusign-client-secret",
         "oauth2-token",
         "account-id",
-        "include-signing-groups"
+        "include-signing-groups",
+        "docusign-clm-folder-ids"
       ]
     }
   ]
